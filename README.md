@@ -75,10 +75,23 @@ Existing config files keep working; missing keys use their defaults.
 search field sits where the pill was, results below. Press the hotkey again, **Esc**, or click beside the panel to close it.
 Up / Down / Tab / PgUp / PgDn / Home / End move the selection, **Enter** or a click runs it.
 
-Without a prefix the sections are **Apps** (Start Menu shortcuts), **Files** (Windows Search index, at most 8, newest first),
-**Google** (opens the browser) and **Clipboard** (pastes into the window you came from); empty sections are left out.
-Type `>` for commands: `timer 5m` (also `90s`, `1h30m`, `1:30`; a bare number is minutes, max 3 h),
-`settings` and `clear clipboard` (Dutch `instellingen` / `klembord wissen` work too).
+Without a prefix the sections are, in this order (empty ones are left out): **Calculator** (type `2*(3+4)`,
+`sqrt(16)+1`, `1,5*2`: Enter copies the result), **Apps** (Start Menu shortcuts), **Files** (at most 8, newest first),
+**Web** and **Clipboard** (pastes into the window you came from). The Web section has "Search Google for ...", an
+"Open ..." row when you type an address (`github.com/foo`, `www.nu.nl`) and a site search for the prefixes
+`yt` (YouTube), `maps`, `wiki` (Wikipedia, nl) and `gh` (GitHub): `yt rust tutorial`.
+
+Files come from the Windows Search index; when that is off, still warming up or does not cover a folder, the launcher
+also looks through Desktop, Documents, Downloads, Pictures, Videos and Music (and their OneDrive twins), bounded to
+about 0.4 s. `%APPDATA%\NotchIsland\launcher.log` records the first index answer or failure of each run, so you can see which
+path found your files.
+
+Type `>` for commands (all also by their Dutch names, and by any word of the name: `> bin` finds Recycle Bin):
+`timer 5m` (also `90s`, `1h30m`, `1:30`; a bare number is minutes, max 3 h), `timer stop`, `stopwatch`, `settings`,
+`clear clipboard`, `pin`, `lock`, `sleep`, `sign out`, `restart` / `shut down` (these wait 10 s; `cancel shutdown` aborts),
+`task manager`, `terminal`, `wifi`, `bluetooth`, `display`, `sound`, `update`, `installed apps`, `control panel`,
+`downloads`, `documents`, `desktop`, `recycle bin`, `startup folder`, `reload config`, `open config`, `sounds folder`, `quit`.
+A bare `>` lists them all.
 
 While the launcher is closed nothing runs for it: the worker thread exists only while the panel is open.
 
@@ -169,7 +182,7 @@ src/ui.rs       all drawing (pill, compact/peek content, six pages)
 src/layout.rs   geometry + hit-testing (pure, unit-tested)
 src/settings.rs Settings tab as data: categories, rows, controls, what a click does to the config (pure, unit-tested)
 src/sound.rs    generated tones + your own .wav overrides, played with winmm (synthesis and WAV handling pure, unit-tested)
-src/launcher.rs  launcher: query parsing, scoring, grouping, list state, hotkey parsing (pure, unit-tested)
+src/launcher.rs  launcher: query parsing, scoring, commands, calculator, file-scan fallback, list state, hotkey (pure, unit-tested)
 src/shelf.rs    the Shelf: items, limits, expiry, tile geometry, persistence, copies (pure, unit-tested)
 src/timer.rs    countdown state machine (pure, unit-tested)
 src/power.rs    charger / low-battery event detection (pure, unit-tested)

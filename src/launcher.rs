@@ -10,7 +10,9 @@
 //! The Win32 side (hotkey, focus, index query, paste) lives in `win.rs` / `app.rs`.
 
 use crate::layout::{Rect, WIN_W};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 // ---------------------------------------------------------------- geometry
 /// Panel width (the same as the expanded island).
@@ -70,6 +72,8 @@ pub fn visible_line_at(margin_top: f32, x: f32, y: f32) -> Option<usize> {
 // ------------------------------------------------------------------ model
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
+    /// An inline calculation.
+    Calc,
     Apps,
     Files,
     Web,
@@ -80,9 +84,10 @@ pub enum Section {
 impl Section {
     pub fn title(self) -> &'static str {
         match self {
+            Section::Calc => "Calculator",
             Section::Apps => "Apps",
             Section::Files => "Files",
-            Section::Web => "Google",
+            Section::Web => "Web",
             Section::Clipboard => "Clipboard",
             Section::Commands => "Commands",
         }
@@ -97,6 +102,48 @@ pub enum Command {
     Settings,
     /// Wipe the clipboard history (pinned entries stay) and the clipboard itself.
     ClearClipboard,
+    /// Start the stopwatch from zero.
+    Stopwatch,
+    /// Stop and reset the countdown and the stopwatch.
+    StopTimer,
+    /// Pin the island open / let it collapse again.
+    Pin,
+    /// Lock, sleep, sign out, restart, shut down.
+    System(SysCmd),
+    /// Open a fixed target with the shell: a settings page, a special folder, a system tool.
+    Shell(&'static str),
+    ReloadConfig,
+    OpenConfig,
+    OpenSounds,
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SysCmd {
+    Lock,
+    Sleep,
+    SignOut,
+    Restart,
+    Shutdown,
+    /// Abort a pending restart / shutdown.
+    Cancel,
+}
+
+/// Seconds the system waits before restarting / shutting down, so a mistaken Enter can be undone.
+pub const POWER_DELAY_SECS: u32 = 10;
+
+impl SysCmd {
+    /// The program and arguments that carry the command out (all fixed strings).
+    pub fn program(self) -> (&'static str, &'static str) {
+        match self {
+            SysCmd::Lock => ("rundll32.exe", "user32.dll,LockWorkStation"),
+            SysCmd::Sleep => ("rundll32.exe", "powrprof.dll,SetSuspendState 0,1,0"),
+            SysCmd::SignOut => ("shutdown.exe", "/l"),
+            SysCmd::Restart => ("shutdown.exe", "/r /t 10"),
+            SysCmd::Shutdown => ("shutdown.exe", "/s /t 10"),
+            SysCmd::Cancel => ("shutdown.exe", "/a"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +156,8 @@ pub enum Action {
     Web(String),
     /// Paste clipboard-history entry `abs` into the app that was in front.
     Paste(usize),
+    /// Put this text on the clipboard (a calculation's result).
+    Copy(String),
     Run(Command),
     /// A hint row that cannot be run.
     Nothing,
@@ -135,6 +184,7 @@ impl Item {
             Action::Open(_) => "Open",
             Action::Web(_) => "Search",
             Action::Paste(_) => "Paste",
+            Action::Copy(_) => "Copy",
             Action::Run(_) => "Run",
             Action::Nothing => "",
         }
@@ -332,16 +382,35 @@ fn sanitize_like(tok: &str) -> String {
 /// query. Every word has to appear in the file name; `AppData` is left out (Start Menu shortcuts and
 /// caches would only duplicate the Apps section). Newest files first, then `rank_files` orders them.
 pub fn files_sql(query: &str, fetch: usize) -> Option<String> {
+    files_sql_level(query, fetch, 0)
+}
+
+/// How many SQL spellings `files_sql_level` knows, from the full one to the plainest.
+pub const SQL_LEVELS: usize = 3;
+
+/// `files_sql` in progressively plainer forms, for providers that reject parts of the full query:
+/// level 1 leaves out the `NOT LIKE` (use `drop_appdata` on the rows instead), level 2 also the
+/// `SCOPE` and `ORDER BY`.
+pub fn files_sql_level(query: &str, fetch: usize, level: usize) -> Option<String> {
     let toks: Vec<String> = query.split_whitespace().take(4).map(sanitize_like).filter(|t| !t.is_empty()).collect();
     if toks.iter().map(|t| t.chars().count()).sum::<usize>() < MIN_FILE_QUERY {
         return None;
     }
     let conds: Vec<String> = toks.iter().map(|t| format!("System.FileName LIKE '%{t}%'")).collect();
-    Some(format!(
-        "SELECT TOP {fetch} System.ItemPathDisplay FROM SystemIndex WHERE SCOPE='file:' AND {} \
-         AND System.ItemPathDisplay NOT LIKE '%\\AppData\\%' ORDER BY System.DateModified DESC",
-        conds.join(" AND ")
-    ))
+    let conds = conds.join(" AND ");
+    Some(match level {
+        0 => format!(
+            "SELECT TOP {fetch} System.ItemPathDisplay FROM SystemIndex WHERE SCOPE='file:' AND {conds} \
+             AND System.ItemPathDisplay NOT LIKE '%\\AppData\\%' ORDER BY System.DateModified DESC"
+        ),
+        1 => format!("SELECT TOP {fetch} System.ItemPathDisplay FROM SystemIndex WHERE SCOPE='file:' AND {conds} ORDER BY System.DateModified DESC"),
+        _ => format!("SELECT TOP {fetch} System.ItemPathDisplay FROM SystemIndex WHERE {conds}"),
+    })
+}
+
+/// Remove hits below an `AppData` folder (Start Menu shortcuts and caches).
+pub fn drop_appdata(files: Vec<String>) -> Vec<String> {
+    files.into_iter().filter(|f| !f.to_lowercase().contains("\\appdata\\")).collect()
 }
 
 // ------------------------------------------------------------- start menu
@@ -457,12 +526,66 @@ pub fn fmt_duration(secs: u64) -> String {
     parts.join(" ")
 }
 
-const CLEAR_ALIASES: [&str; 5] =
-    ["klembord wissen", "wis klembord", "klembord leegmaken", "clear clipboard", "clipboard clear"];
-const SETTINGS_ALIASES: [&str; 3] = ["instellingen", "settings", "opties"];
-
 fn normalize(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// One entry of the command list: what it is called, what else you may type for it (English and
+/// Dutch), a one-line explanation, and what it does.
+struct Cmd {
+    title: &'static str,
+    keys: &'static [&'static str],
+    detail: &'static str,
+    cmd: Command,
+}
+
+const fn cmd(title: &'static str, keys: &'static [&'static str], detail: &'static str, cmd: Command) -> Cmd {
+    Cmd { title, keys, detail, cmd }
+}
+
+use Command as C;
+use SysCmd as S;
+
+/// Listed (for an empty `>`) in this order.
+const COMMANDS: &[Cmd] = &[
+    cmd("Open settings", &["settings", "instellingen", "opties"], "instellingen", C::Settings),
+    cmd("Clear clipboard", &["clear clipboard", "clipboard clear", "klembord wissen", "wis klembord", "klembord leegmaken"], "klembord wissen \u{b7} history and clipboard", C::ClearClipboard),
+    cmd("Start stopwatch", &["stopwatch", "chrono", "stopwatch start"], "counts up from zero", C::Stopwatch),
+    cmd("Stop timer", &["stop timer", "timer stop", "reset timer", "timer stoppen"], "stops and resets the countdown and stopwatch", C::StopTimer),
+    cmd("Pin island open", &["pin", "pin island", "vastzetten", "vastpinnen"], "toggle, like the pin hotkey", C::Pin),
+    cmd("Lock screen", &["lock", "lock screen", "vergrendel", "vergrendelen"], "Win+L", C::System(S::Lock)),
+    cmd("Sleep", &["sleep", "slaapstand", "slapen", "standby"], "suspend the PC", C::System(S::Sleep)),
+    cmd("Sign out", &["sign out", "log out", "logout", "afmelden", "uitloggen"], "end this session", C::System(S::SignOut)),
+    cmd("Restart", &["restart", "reboot", "herstart", "opnieuw opstarten"], "in 10 s \u{b7} undo with > cancel shutdown", C::System(S::Restart)),
+    cmd("Shut down", &["shutdown", "shut down", "afsluiten", "uitzetten"], "in 10 s \u{b7} undo with > cancel shutdown", C::System(S::Shutdown)),
+    cmd("Cancel shutdown", &["cancel shutdown", "cancel restart", "abort", "annuleer afsluiten"], "abort a pending restart / shut down", C::System(S::Cancel)),
+    cmd("Task Manager", &["task manager", "taskmgr", "taakbeheer"], "", C::Shell("taskmgr")),
+    cmd("Terminal", &["terminal", "powershell", "console", "cmd"], "PowerShell", C::Shell("powershell")),
+    cmd("Calculator app", &["calculator", "calc", "rekenmachine"], "", C::Shell("calc")),
+    cmd("Wi-Fi settings", &["wifi", "wi-fi", "wlan", "network", "netwerk"], "", C::Shell("ms-settings:network-wifi")),
+    cmd("Bluetooth settings", &["bluetooth"], "", C::Shell("ms-settings:bluetooth")),
+    cmd("Display settings", &["display", "scherm", "brightness", "helderheid"], "", C::Shell("ms-settings:display")),
+    cmd("Sound settings", &["sound", "geluid", "volume"], "", C::Shell("ms-settings:sound")),
+    cmd("Windows Update", &["update", "windows update"], "", C::Shell("ms-settings:windowsupdate")),
+    cmd("Installed apps", &["installed apps", "apps", "programmas", "uninstall"], "add / remove programs", C::Shell("ms-settings:appsfeatures")),
+    cmd("Control Panel", &["control panel", "configuratiescherm"], "", C::Shell("control")),
+    cmd("Downloads folder", &["downloads", "downloadmap"], "", C::Shell("shell:Downloads")),
+    cmd("Documents folder", &["documents", "documenten"], "", C::Shell("shell:Personal")),
+    cmd("Desktop folder", &["desktop", "bureaublad"], "", C::Shell("shell:Desktop")),
+    cmd("Recycle Bin", &["recycle bin", "trash", "prullenbak"], "", C::Shell("shell:RecycleBinFolder")),
+    cmd("Startup folder", &["startup folder", "startup", "opstartmap"], "programs that start with Windows", C::Shell("shell:Startup")),
+    cmd("Reload config", &["reload config", "herlaad config"], "re-read config.ini", C::ReloadConfig),
+    cmd("Open config file", &["config", "open config", "configuratie"], "config.ini in your editor", C::OpenConfig),
+    cmd("Open sounds folder", &["sounds folder", "geluiden"], "drop your own .wav files here", C::OpenSounds),
+    cmd("Quit Notch Island", &["quit", "exit", "quit notch"], "close the app", C::Quit),
+];
+
+fn cmd_matches(c: &Cmd, norm: &str) -> bool {
+    c.keys.iter().any(|k| k.starts_with(norm) || k.split(' ').any(|w| w.starts_with(norm)))
+}
+
+fn is_stop_word(a: &str) -> bool {
+    matches!(a, "stop" | "cancel" | "reset" | "off" | "stoppen" | "annuleer" | "uit")
 }
 
 /// The command rows for the text after `>`. Empty text lists every command.
@@ -470,14 +593,16 @@ pub fn commands(rest: &str) -> Vec<Item> {
     let norm = normalize(rest);
     let mut out = Vec::new();
 
-    // timer: "timer", "tim", "timer 5m", "timer 1h 30m"
+    // timer: "timer", "tim", "timer 5m", "timer 1h 30m", "timer stop"
     let (first, args) = match norm.split_once(' ') {
         Some((f, a)) => (f, a),
         None => (norm.as_str(), ""),
     };
     if norm.is_empty() || "timer".starts_with(first) {
         let hint = "type a duration: timer 5m, 90s, 1h30m";
-        if first == "timer" && !args.is_empty() {
+        if first == "timer" && is_stop_word(args) {
+            // the table below offers "Stop timer"
+        } else if first == "timer" && !args.is_empty() {
             match parse_duration(args) {
                 Some(secs) => out.push(Item::new(
                     Section::Commands,
@@ -491,16 +616,309 @@ pub fn commands(rest: &str) -> Vec<Item> {
             out.push(Item::new(Section::Commands, "Timer", hint, Action::Nothing));
         }
     }
-    if norm.is_empty() || SETTINGS_ALIASES.iter().any(|a| a.starts_with(&norm)) {
-        out.push(Item::new(Section::Commands, "Open settings", "instellingen", Action::Run(Command::Settings)));
+    for c in COMMANDS {
+        if norm.is_empty() || cmd_matches(c, &norm) {
+            out.push(Item::new(Section::Commands, c.title, c.detail, Action::Run(c.cmd.clone())));
+        }
     }
-    if norm.is_empty() || CLEAR_ALIASES.iter().any(|a| a.starts_with(&norm)) {
-        out.push(Item::new(
-            Section::Commands,
-            "Clear clipboard",
-            "klembord wissen \u{b7} history and clipboard",
-            Action::Run(Command::ClearClipboard),
-        ));
+    out
+}
+
+// ------------------------------------------------------------- calculator
+struct Calc<'a> {
+    s: &'a [char],
+    i: usize,
+    depth: u32,
+    /// An operator or function was used (a lone number is not worth a result row).
+    used: bool,
+}
+
+impl Calc<'_> {
+    fn ws(&mut self) {
+        while self.i < self.s.len() && self.s[self.i].is_whitespace() {
+            self.i += 1;
+        }
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        self.ws();
+        if self.s.get(self.i) == Some(&c) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expr(&mut self) -> Option<f64> {
+        let mut v = self.term()?;
+        loop {
+            if self.eat('+') {
+                v += self.term()?;
+                self.used = true;
+            } else if self.eat('-') {
+                v -= self.term()?;
+                self.used = true;
+            } else {
+                return Some(v);
+            }
+        }
+    }
+
+    fn term(&mut self) -> Option<f64> {
+        let mut v = self.unary()?;
+        loop {
+            if self.eat('*') {
+                v *= self.unary()?;
+            } else if self.eat('/') {
+                v /= self.unary()?;
+            } else if self.eat('%') {
+                v %= self.unary()?;
+            } else {
+                return Some(v);
+            }
+            self.used = true;
+        }
+    }
+
+    fn unary(&mut self) -> Option<f64> {
+        if self.eat('-') {
+            return self.unary().map(|v| -v);
+        }
+        if self.eat('+') {
+            return self.unary();
+        }
+        let base = self.atom()?;
+        if self.eat('^') {
+            self.used = true;
+            let e = self.unary()?;
+            return Some(base.powf(e));
+        }
+        Some(base)
+    }
+
+    fn atom(&mut self) -> Option<f64> {
+        self.ws();
+        self.depth += 1;
+        if self.depth > 32 {
+            return None;
+        }
+        let c = *self.s.get(self.i)?;
+        let v = if c == '(' {
+            self.i += 1;
+            let v = self.expr()?;
+            if !self.eat(')') {
+                return None;
+            }
+            v
+        } else if c.is_ascii_digit() || c == '.' {
+            let st = self.i;
+            while self.i < self.s.len() && (self.s[self.i].is_ascii_digit() || self.s[self.i] == '.') {
+                self.i += 1;
+            }
+            self.s[st..self.i].iter().collect::<String>().parse().ok()?
+        } else if c.is_ascii_alphabetic() {
+            let st = self.i;
+            while self.i < self.s.len() && self.s[self.i].is_ascii_alphabetic() {
+                self.i += 1;
+            }
+            let name: String = self.s[st..self.i].iter().collect();
+            if name == "pi" {
+                self.depth -= 1;
+                return Some(std::f64::consts::PI);
+            }
+            if !self.eat('(') {
+                return None;
+            }
+            let x = self.expr()?;
+            if !self.eat(')') {
+                return None;
+            }
+            self.used = true;
+            match name.as_str() {
+                "sqrt" => x.sqrt(),
+                "abs" => x.abs(),
+                "round" => x.round(),
+                "floor" => x.floor(),
+                "ceil" => x.ceil(),
+                "sin" => x.sin(),
+                "cos" => x.cos(),
+                "tan" => x.tan(),
+                "ln" => x.ln(),
+                "log" => x.log10(),
+                _ => return None,
+            }
+        } else {
+            return None;
+        };
+        self.depth -= 1;
+        Some(v)
+    }
+}
+
+/// Evaluate `text` as arithmetic (`+ - * / % ^`, parentheses, `pi`, `sqrt abs round floor ceil sin
+/// cos tan ln log`; comma or dot as decimal mark). `None` unless the whole text is a calculation
+/// that does something: a lone number, a date like `12-05-2026` or plain words give nothing.
+pub fn calc(text: &str) -> Option<f64> {
+    let t = text.trim().to_lowercase().replace(',', ".").replace('\u{d7}', "*").replace('\u{f7}', "/");
+    if t.is_empty() || t.chars().count() > MAX_QUERY_CHARS {
+        return None;
+    }
+    // 12-05-2026, 3/4/25: dates, not sums
+    if t.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '/' | '.')) && t.matches(['-', '/']).count() == 2 {
+        return None;
+    }
+    let chars: Vec<char> = t.chars().collect();
+    let mut c = Calc { s: &chars, i: 0, depth: 0, used: false };
+    let v = c.expr()?;
+    c.ws();
+    (c.i == chars.len() && c.used && v.is_finite()).then_some(v)
+}
+
+/// "14", "0.3333333333", "1.5e20": at most ten decimals, no trailing zeros.
+pub fn fmt_number(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
+    if v.abs() >= 1e15 || v.abs() < 1e-9 {
+        return format!("{v:e}");
+    }
+    let s = format!("{v:.10}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+// ---------------------------------------------------------------- web extras
+/// `https://...`, `www.x.nl`, `github.com/foo`: text that is an address and not a search.
+pub fn url_candidate(text: &str) -> Option<String> {
+    const TLDS: [&str; 22] = [
+        "com", "nl", "be", "org", "net", "io", "dev", "app", "eu", "de", "fr", "uk", "co", "ai", "me", "tv", "gg", "info", "edu",
+        "gov", "xyz", "nu",
+    ];
+    let t = text.trim();
+    if t.is_empty() || t.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let lower = t.to_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        return (t.len() > 8).then(|| t.to_string());
+    }
+    let host = lower.split(['/', '?', '#']).next().unwrap_or("");
+    let labels: Vec<&str> = host.split('.').collect();
+    let ok = labels.len() >= 2
+        && labels.iter().all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && TLDS.contains(labels.last()?);
+    ok.then(|| format!("https://{t}"))
+}
+
+/// `yt cats`, `maps utrecht`, `wiki rust`, `gh serde`: a site search. (name, URL).
+pub fn web_engine(text: &str) -> Option<(&'static str, String)> {
+    const ENGINES: [(&str, &str, &str); 4] = [
+        ("yt", "YouTube", "https://www.youtube.com/results?search_query="),
+        ("maps", "Google Maps", "https://www.google.com/maps/search/"),
+        ("wiki", "Wikipedia", "https://nl.wikipedia.org/w/index.php?search="),
+        ("gh", "GitHub", "https://github.com/search?q="),
+    ];
+    let (prefix, rest) = text.trim().split_once(' ')?;
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let prefix = prefix.to_lowercase();
+    ENGINES.iter().find(|e| e.0 == prefix).map(|&(_, name, base)| (name, format!("{base}{}", url_encode(rest))))
+}
+
+// ------------------------------------------------------- file search fallback
+/// The folders searched without the Windows Search index: the usual user folders first (so their
+/// hits come early), plus the same ones below OneDrive, then the whole profile / OneDrive root
+/// (the walker skips the folders listed before it, so nothing is visited twice).
+pub fn file_roots(profile: Option<&str>, onedrive: Option<&str>) -> Vec<PathBuf> {
+    const NAMES: [&str; 6] = ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"];
+    let mut out: Vec<PathBuf> = Vec::new();
+    for base in [profile, onedrive].into_iter().flatten().filter(|b| !b.is_empty()) {
+        for n in NAMES {
+            let p = PathBuf::from(base).join(n);
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    for base in [profile, onedrive].into_iter().flatten().filter(|b| !b.is_empty()) {
+        let p = PathBuf::from(base);
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+pub fn skip_dir(name: &str) -> bool {
+    let l = name.to_lowercase();
+    l.starts_with('.')
+        || matches!(l.as_str(), "node_modules" | "target" | "appdata" | "$recycle.bin" | "windows" | "__pycache__" | "venv")
+}
+
+/// The lower-case words of a file query (at most four).
+pub fn query_tokens(query: &str) -> Vec<String> {
+    query.split_whitespace().take(4).map(str::to_lowercase).collect()
+}
+
+/// Does the (already lower-case) file name contain every word?
+pub fn name_matches(lower_name: &str, toks: &[String]) -> bool {
+    !toks.is_empty() && toks.iter().all(|t| lower_name.contains(t.as_str()))
+}
+
+/// Single-threaded reference version of the folder scan (`walk::scan` is the parallel one the app
+/// uses); it needs no crates, which keeps the matching rules testable here.
+/// Files and folders below `roots` whose name contains every word of `query`, newest first, at most
+/// `max`. Breadth first (near files before deep ones); gives up after `budget` or 80 000 entries,
+/// so it is a best-effort fallback, not an index.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn scan_files(roots: &[PathBuf], query: &str, max: usize, budget: Duration) -> Vec<String> {
+    let toks = query_tokens(query);
+    if toks.is_empty() {
+        return Vec::new();
+    }
+    let t0 = Instant::now();
+    let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().cloned().map(|r| (r, 0)).collect();
+    let mut hits: Vec<(SystemTime, String)> = Vec::new();
+    let mut seen = 0usize;
+    'walk: while let Some((dir, depth)) = queue.pop_front() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > 80_000 || t0.elapsed() > budget || hits.len() >= 200 {
+                break 'walk;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            let lower = name.to_lowercase();
+            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if name_matches(&lower, &toks) {
+                let when = e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+                hits.push((when, e.path().to_string_lossy().to_string()));
+            }
+            if is_dir && depth < 6 && !skip_dir(&name) {
+                queue.push_back((e.path(), depth + 1));
+            }
+        }
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0));
+    hits.into_iter().map(|h| h.1).take(max).collect()
+}
+
+/// Index hits first, then the scanned ones, without repeats (case-insensitive), at most `max`.
+pub fn merge_files(first: Vec<String>, second: Vec<String>, max: usize) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for f in first.into_iter().chain(second) {
+        let key = f.to_lowercase();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        out.push(f);
+        if out.len() == max {
+            break;
+        }
     }
     out
 }
@@ -514,12 +932,22 @@ pub fn build_items(query: &str, src: &Sources) -> Vec<Item> {
         Query::Search(t) => t,
     };
     let mut items = Vec::new();
+    if let Some(v) = calc(text) {
+        let r = fmt_number(v);
+        items.push(Item::new(Section::Calc, format!("= {r}"), text.trim(), Action::Copy(r)));
+    }
     if !text.is_empty() {
         for a in filter_apps(src.apps, text, MAX_APPS) {
             items.push(Item::new(Section::Apps, a.name.clone(), "", Action::Launch(a.path.clone())));
         }
         for f in rank_files(src.files, text, MAX_FILES) {
             items.push(Item::new(Section::Files, file_name(f), parent_dir(f), Action::Open(f.to_string())));
+        }
+        if let Some(url) = url_candidate(text) {
+            items.push(Item::new(Section::Web, format!("Open {}", text.trim()), "", Action::Web(url)));
+        }
+        if let Some((name, url)) = web_engine(text) {
+            items.push(Item::new(Section::Web, format!("Search {name}"), text.trim().split_once(' ').map_or("", |x| x.1), Action::Web(url)));
         }
         items.push(Item::new(Section::Web, format!("Search Google for \"{text}\""), "", Action::Web(google_url(text))));
     }
@@ -1007,7 +1435,8 @@ mod tests {
     fn commands_list_and_match() {
         // ">" alone lists everything
         let all = commands("");
-        assert_eq!(titles(&all), vec!["Timer", "Open settings", "Clear clipboard"]);
+        assert_eq!(all.len(), COMMANDS.len() + 1);
+        assert_eq!(titles(&all)[..3], ["Timer", "Open settings", "Clear clipboard"]);
         // timer with a duration is runnable
         let t = commands("timer 5m");
         assert_eq!(t.len(), 1);
@@ -1031,8 +1460,150 @@ mod tests {
         assert_eq!(commands("clear")[0].action, Action::Run(Command::ClearClipboard));
         // unknown
         assert!(commands("frobnicate").is_empty());
-        // "s" matches settings only (timer / clear do not start with s)
-        assert_eq!(titles(&commands("s")), vec!["Open settings"]);
+        // "set" finds settings only; word prefixes work too ("pap" is not "recycle bin")
+        assert_eq!(titles(&commands("set")), vec!["Open settings"]);
+        assert_eq!(titles(&commands("bin")), vec!["Recycle Bin"]);
+        // new commands, English and Dutch
+        assert_eq!(commands("stopwatch")[0].action, Action::Run(Command::Stopwatch));
+        assert_eq!(commands("timer stop")[0].action, Action::Run(Command::StopTimer));
+        assert_eq!(commands("slaap")[0].action, Action::Run(Command::System(SysCmd::Sleep)));
+        assert_eq!(commands("herstart")[0].action, Action::Run(Command::System(SysCmd::Restart)));
+        assert_eq!(commands("wifi")[0].action, Action::Run(Command::Shell("ms-settings:network-wifi")));
+        assert_eq!(commands("cancel shut")[0].action, Action::Run(Command::System(SysCmd::Cancel)));
+        assert_eq!(commands("quit")[0].action, Action::Run(Command::Quit));
+        // every command is reachable by its own title key and has a unique title
+        let mut seen = std::collections::HashSet::new();
+        for c in COMMANDS {
+            assert!(seen.insert(c.title), "{}", c.title);
+            assert!(!c.keys.is_empty());
+            for k in c.keys {
+                assert!(cmd_matches(c, k), "{k}");
+            }
+        }
+    }
+
+    #[test]
+    fn power_commands_use_a_delay_and_can_be_cancelled() {
+        assert!(SysCmd::Restart.program().1.ends_with(&format!("/t {POWER_DELAY_SECS}")));
+        assert!(SysCmd::Shutdown.program().1.ends_with(&format!("/t {POWER_DELAY_SECS}")));
+        assert_eq!(SysCmd::Cancel.program(), ("shutdown.exe", "/a"));
+    }
+
+    #[test]
+    fn calculator() {
+        let c = |t: &str| calc(t).map(fmt_number);
+        assert_eq!(c("2+3*4").as_deref(), Some("14"));
+        assert_eq!(c("(2+3)*4").as_deref(), Some("20"));
+        assert_eq!(c("2^10").as_deref(), Some("1024"));
+        assert_eq!(c("2^3^2").as_deref(), Some("512"));
+        assert_eq!(c("-3+5").as_deref(), Some("2"));
+        assert_eq!(c("10/4").as_deref(), Some("2.5"));
+        assert_eq!(c("1,5*2").as_deref(), Some("3"));
+        assert_eq!(c("7 % 4").as_deref(), Some("3"));
+        assert_eq!(c("sqrt(16)+1").as_deref(), Some("5"));
+        assert_eq!(c("2 \u{d7} 3").as_deref(), Some("6"));
+        assert_eq!(c("1/3").as_deref(), Some("0.3333333333"));
+        assert_eq!(c("pi*2").map(|s| s[..4].to_string()).as_deref(), Some("6.28"));
+        // nothing to calculate
+        for t in ["", "5", "(5)", "-5", "hello", "2+", "(2+3", "2+3)", "1.2.3", "12-05-2026", "3/4/25", "foo(2)", "1/0", "sqrt(-1)"] {
+            assert_eq!(c(t), None, "{t}");
+        }
+        // deep nesting is refused instead of overflowing the stack
+        let deep = format!("{}1{}+1", "(".repeat(60), ")".repeat(60));
+        assert_eq!(calc(&deep), None);
+        assert_eq!(fmt_number(0.0), "0");
+        assert_eq!(fmt_number(-2.50), "-2.5");
+        assert_eq!(fmt_number(1e20), "1e20");
+    }
+
+    #[test]
+    fn calc_row_comes_first_and_copies() {
+        let src = Sources { apps: &[], files: &[], clips: &[] };
+        let items = build_items("6*7", &src);
+        assert_eq!(items[0].section, Section::Calc);
+        assert_eq!(items[0].title, "= 42");
+        assert_eq!(items[0].action, Action::Copy("42".into()));
+        assert_eq!(items[0].verb(), "Copy");
+        assert!(build_items("hello", &src).iter().all(|i| i.section != Section::Calc));
+    }
+
+    #[test]
+    fn urls_and_site_searches() {
+        assert_eq!(url_candidate("github.com/rust-lang").as_deref(), Some("https://github.com/rust-lang"));
+        assert_eq!(url_candidate("www.nu.nl").as_deref(), Some("https://www.nu.nl"));
+        assert_eq!(url_candidate("https://x.y/z").as_deref(), Some("https://x.y/z"));
+        for t in ["notes.txt", "main.rs", "hello world.com", "3.14", "com", "a..com", ""] {
+            assert_eq!(url_candidate(t), None, "{t}");
+        }
+        let (name, url) = web_engine("yt rust tutorial").unwrap();
+        assert_eq!(name, "YouTube");
+        assert_eq!(url, "https://www.youtube.com/results?search_query=rust+tutorial");
+        assert!(web_engine("yt").is_none());
+        assert!(web_engine("yt   ").is_none());
+        assert!(web_engine("zzz foo").is_none());
+        let src = Sources { apps: &[], files: &[], clips: &[] };
+        let items = build_items("gh serde", &src);
+        let web: Vec<&str> = items.iter().filter(|i| i.section == Section::Web).map(|i| i.title.as_str()).collect();
+        assert_eq!(web, vec!["Search GitHub", "Search Google for \"gh serde\""]);
+        let items = build_items("example.com", &src);
+        assert_eq!(items[0].title, "Open example.com");
+    }
+
+    #[test]
+    fn file_scan_fallback_finds_nested_files_and_skips_junk() {
+        let base = std::env::temp_dir().join(format!("notch-scan-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("a/b")).unwrap();
+        std::fs::create_dir_all(base.join("node_modules")).unwrap();
+        std::fs::write(base.join("Annual Report.txt"), "x").unwrap();
+        std::fs::write(base.join("a/b/report_2.docx"), "x").unwrap();
+        std::fs::write(base.join("a/other.txt"), "x").unwrap();
+        std::fs::write(base.join("node_modules/report.js"), "x").unwrap();
+        let got = scan_files(&[base.clone()], "REPORT", 8, Duration::from_secs(5));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.iter().all(|p| !p.contains("node_modules")));
+        assert_eq!(scan_files(&[base.clone()], "annual rep", 8, Duration::from_secs(5)).len(), 1);
+        assert!(scan_files(&[base.clone()], "report", 1, Duration::from_secs(5)).len() == 1);
+        assert!(scan_files(&[base.join("missing")], "report", 8, Duration::from_secs(5)).is_empty());
+        assert!(scan_files(&[base.clone()], "  ", 8, Duration::from_secs(5)).is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sql_levels_get_plainer_and_appdata_is_filtered() {
+        let l0 = files_sql_level("2x", 24, 0).unwrap();
+        let l1 = files_sql_level("2x", 24, 1).unwrap();
+        let l2 = files_sql_level("2x", 24, 2).unwrap();
+        assert_eq!(files_sql("2x", 24).unwrap(), l0);
+        assert!(l0.contains("NOT LIKE") && !l1.contains("NOT LIKE") && !l1.is_empty());
+        assert!(l1.contains("SCOPE") && !l2.contains("SCOPE") && !l2.contains("ORDER BY"));
+        for l in [&l0, &l1, &l2] {
+            assert!(l.contains("LIKE '%2x%'"));
+        }
+        assert_eq!(drop_appdata(vec!["C:\\Users\\me\\AppData\\x.txt".into(), "C:\\Users\\me\\a.txt".into()]), vec!["C:\\Users\\me\\a.txt"]);
+    }
+
+    #[test]
+    fn token_matching() {
+        let t = query_tokens("Annual REP extra words go here too");
+        assert_eq!(t.len(), 4);
+        assert!(name_matches("annual report.txt", &t[..2]));
+        assert!(!name_matches("annual.txt", &t[..2]));
+        assert!(!name_matches("anything", &[]));
+        assert!(skip_dir("node_modules") && skip_dir(".git") && skip_dir("AppData") && !skip_dir("Documents"));
+    }
+
+    #[test]
+    fn roots_and_merge() {
+        let r = file_roots(Some("C:\\Users\\me"), Some("C:\\Users\\me\\OneDrive"));
+        assert_eq!(r.len(), 14);
+        assert!(r[0].ends_with("Desktop"));
+        assert_eq!(r[12], PathBuf::from("C:\\Users\\me"));
+        assert_eq!(r[13], PathBuf::from("C:\\Users\\me\\OneDrive"));
+        assert!(file_roots(None, Some("")).is_empty());
+        let m = merge_files(vec!["A.txt".into(), "b.txt".into()], vec!["a.TXT".into(), "c.txt".into(), "d.txt".into()], 4);
+        assert_eq!(m, vec!["A.txt", "b.txt", "c.txt", "d.txt"]);
+        assert_eq!(merge_files(vec!["x".into()], vec!["y".into(), "z".into()], 2), vec!["x", "y"]);
     }
 
     #[test]

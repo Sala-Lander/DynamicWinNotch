@@ -28,6 +28,7 @@ mod sys;
 mod timer;
 mod ui;
 mod util;
+mod walk;
 mod win;
 
 use app::{App, Next};

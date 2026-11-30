@@ -310,6 +310,10 @@ fn draw_launcher(cv: &mut Canvas, sc: &Scene, l: &LauncherScene, a: f32) {
 /// The small icon in front of a result row, one look per section.
 fn draw_launcher_badge(cv: &mut Canvas, sec: Section, title: &str, b: Rect, accent: (u8, u8, u8), a: f32) {
     match sec {
+        Section::Calc => {
+            cv.fill_rrect(b, 5.0, rgba(accent, 0.34 * a));
+            cv.text_centered("=", b.cx(), b.cy() + 4.5, 13.0, Weight::Semibold, WHITE, 0.95 * a);
+        }
         Section::Apps => {
             cv.fill_rrect(b, 5.0, rgba(accent, 0.34 * a));
             let letter: String = title.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();

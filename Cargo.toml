@@ -16,6 +16,10 @@ ab_glyph = "0.2"
 arboard = { version = "3.4", default-features = false, features = ["image-data"] }
 # Deflate for the clipboard image history (pure Rust, tiny). Images sit compressed in RAM.
 miniz_oxide = "0.8"
+# Launcher file search: a work-stealing parallel directory walker (all of its ignore-file
+# handling is switched off; it only walks), and the channel its worker threads report over.
+ignore = "0.4"
+crossbeam-channel = "0.5"
 
 # The `windows` crate is used for WinRT (Global System Media Transport Controls, thumbnail
 # decoding, the toast-notification listener, Bluetooth device watcher) and the COM master-volume

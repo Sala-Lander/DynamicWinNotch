@@ -8,9 +8,10 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub const WM_APP_MEDIA: u32 = WM_APP + 1;
 pub const WM_APP_CLIP: u32 = WM_APP + 2;
@@ -126,6 +127,7 @@ thread_local! {
 }
 /// The drag now over the window carries files.
 static DRAG_OK: AtomicBool = AtomicBool::new(false);
+static DRAG_OVER_LOGGED: AtomicBool = AtomicBool::new(false);
 /// A drag *out of* the shelf is running: the shelf must not accept its own files back.
 static DRAGGING_OUT: AtomicBool = AtomicBool::new(false);
 /// The island's own window handle, set once in `register_drop_target`. `SHDoDragDrop` wants an
@@ -135,7 +137,19 @@ static OWNER_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Drag/drop diagnostics, switched off now that drag-out is confirmed working: kept as a no-op
 /// (instead of ripping out every call site) in case it's needed again. Used to append one line to
 /// `%APPDATA%\NotchIsland\drag.log`, restarting the file once it passes 256 KB.
-fn drag_log(_msg: &str) {}
+fn drag_log(msg: &str) {
+    // Only when `%APPDATA%\NotchIsland\drag.log` already exists (create an empty one to switch it on).
+    let Ok(appdata) = std::env::var("APPDATA") else { return };
+    let path = std::path::Path::new(&appdata).join("NotchIsland").join("drag.log");
+    let Ok(meta) = std::fs::metadata(&path) else { return };
+    if meta.len() > 256 * 1024 {
+        let _ = std::fs::write(&path, b"");
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{msg}");
+    }
+}
 
 /// Paths of the last drop (empties the list).
 pub fn take_dropped() -> Vec<String> {
@@ -246,6 +260,9 @@ unsafe extern "system" fn dt_drag_enter(_: *mut c_void, data: *mut c_void, _key:
 }
 
 unsafe extern "system" fn dt_drag_over(_: *mut c_void, _key: u32, _pt: POINTL, effect: *mut u32) -> i32 {
+    if !DRAG_OVER_LOGGED.swap(true, Ordering::Relaxed) {
+        drag_log("island drag_over (first)");
+    }
     if !effect.is_null() {
         *effect = if DRAG_OK.load(Ordering::Relaxed) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
     }
@@ -253,6 +270,8 @@ unsafe extern "system" fn dt_drag_over(_: *mut c_void, _key: u32, _pt: POINTL, e
 }
 
 unsafe extern "system" fn dt_drag_leave(_: *mut c_void) -> i32 {
+    DRAG_OVER_LOGGED.store(false, Ordering::Relaxed);
+    drag_log("island drag_leave");
     if DRAG_OK.swap(false, Ordering::Relaxed) {
         push(Ev::DragLeave);
     }
@@ -260,6 +279,7 @@ unsafe extern "system" fn dt_drag_leave(_: *mut c_void) -> i32 {
 }
 
 unsafe extern "system" fn dt_drop(_: *mut c_void, data: *mut c_void, _key: u32, _pt: POINTL, effect: *mut u32) -> i32 {
+    DRAG_OVER_LOGGED.store(false, Ordering::Relaxed);
     let ok = DRAG_OK.swap(false, Ordering::Relaxed);
     drag_log(&format!("island drop accepted={ok}"));
     if !effect.is_null() {
@@ -876,6 +896,35 @@ pub fn open_in_editor(path: &std::path::Path) {
     }
 }
 
+static LOGGED_OK: AtomicBool = AtomicBool::new(false);
+static LOGGED_FAIL: AtomicBool = AtomicBool::new(false);
+
+/// Append one line to `%APPDATA%\NotchIsland\launcher.log`, at most once per `flag` per run (the
+/// first index answer and the first failure are all that is needed to see what the index does).
+fn launcher_log(flag: &AtomicBool, msg: &str) {
+    if flag.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let Ok(appdata) = std::env::var("APPDATA") else { return };
+    let dir = std::path::Path::new(&appdata).join("NotchIsland");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("launcher.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 64 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
+/// Start a fixed program without a window (`shutdown.exe /a`, `rundll32 ...`).
+pub fn run_hidden(exe: &str, args: &str) {
+    unsafe {
+        ShellExecuteW(0, wide("open").as_ptr(), wide(exe).as_ptr(), wide(args).as_ptr(), null(), SW_HIDE);
+    }
+}
+
 /// Open a web address in the default browser (only http / https, nothing else is ever launched).
 pub fn open_url(url: &str) {
     if url.starts_with("https://") || url.starts_with("http://") {
@@ -1123,6 +1172,7 @@ impl Win {
             return;
         }
         self.through = on;
+        drag_log(&format!("click-through {on} (lmb={})", lmb_down()));
         unsafe {
             let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             let new = if on { ex | WS_EX_TRANSPARENT as isize } else { ex & !(WS_EX_TRANSPARENT as isize) };
@@ -1251,9 +1301,9 @@ impl Win {
     /// Make the window a target for file drops (OLE). Must run on the thread that owns the window.
     pub fn register_drop_target(&self) {
         unsafe {
-            if OleInitialize(null_mut()) >= 0 {
-                RegisterDragDrop(self.hwnd, &DROP_TARGET as *const _ as *mut c_void);
-            }
+            let ole = OleInitialize(null_mut());
+            let reg = if ole >= 0 { RegisterDragDrop(self.hwnd, &DROP_TARGET as *const _ as *mut c_void) } else { ole };
+            drag_log(&format!("drop target: OleInitialize={ole:#010x} RegisterDragDrop={reg:#010x}"));
             OWNER_HWND.store(self.hwnd, Ordering::Relaxed);
         }
     }
@@ -1313,17 +1363,144 @@ pub fn spawn_index_worker(hwnd: HANDLE, shared: Arc<Mutex<launcher::Shared>>) ->
                 unsafe { PostMessageW(hwnd, WM_APP_LAUNCH, 0, 0) };
             }
             if let Some((gen, q)) = files {
-                let hits = match launcher::files_sql(&q, launcher::FILE_FETCH) {
-                    Some(sql) => unsafe { search_index(&sql, launcher::FILE_FETCH) },
-                    None => Vec::new(),
+                let post = |hits: Vec<String>| {
+                    shared.lock().unwrap_or_else(|e| e.into_inner()).files = Some((gen, hits));
+                    unsafe { PostMessageW(hwnd, WM_APP_LAUNCH, 0, 0) };
                 };
-                shared.lock().unwrap_or_else(|e| e.into_inner()).files = Some((gen, hits));
-                unsafe { PostMessageW(hwnd, WM_APP_LAUNCH, 0, 0) };
+                if launcher::files_sql(&q, 1).is_some() {
+                    // First the quick folder scan, shown at once; then the index (slower), merged in
+                    // front of it. A newer query makes the UI ignore both (it compares `gen`).
+                    let profile = std::env::var("USERPROFILE").ok();
+                    let onedrive = std::env::var("OneDrive").ok();
+                    let roots = launcher::file_roots(profile.as_deref(), onedrive.as_deref());
+                    let scanned = crate::walk::scan(&roots, &q, launcher::FILE_FETCH, Duration::from_millis(600));
+                    post(scanned.clone());
+                    let indexed = index_files(&q);
+                    if !indexed.is_empty() {
+                        post(launcher::merge_files(indexed, scanned, launcher::FILE_FETCH));
+                    }
+                } else {
+                    post(Vec::new());
+                }
             }
         }
         unsafe { CoUninitialize() };
     });
     tx
+}
+
+/// (SQL level, dialect) pairs tried in order; the provider's own parser is picky, so a rejected
+/// spelling falls through to a plainer one.
+const SQL_ORDER: [usize; 3] = [1, 2, 0];
+const INDEX_VARIANTS: usize = DIALECTS.len() * SQL_ORDER.len();
+
+/// File hits from the Windows Search index, trying plainer SQL until one is accepted. Failures
+/// of the whole ladder are written to `launcher.log` (once per run).
+fn index_files(q: &str) -> Vec<String> {
+    // The hand-written OLE DB route is rejected by this provider (see `launcher.log`); once it has
+    // failed in full, later queries go straight to PowerShell + System.Data.OleDb.
+    if OLEDB_DEAD.load(Ordering::Relaxed) {
+        return index_files_ps(q);
+    }
+    let start = INDEX_VARIANT.load(Ordering::Relaxed).min(INDEX_VARIANTS - 1);
+    let mut fails = String::new();
+    for k in 0..INDEX_VARIANTS {
+        let v = (start + k) % INDEX_VARIANTS;
+        let level = SQL_ORDER[v % SQL_ORDER.len()];
+        let (generic, dialect) = DIALECTS[v / SQL_ORDER.len()];
+        let Some(sql) = launcher::files_sql_level(q, launcher::FILE_FETCH, level) else { return Vec::new() };
+        let mut why = String::new();
+        let rows = unsafe { search_index(&sql, dialect, launcher::FILE_FETCH, &mut why) };
+        if why.is_empty() {
+            INDEX_VARIANT.store(v, Ordering::Relaxed);
+            let rows = launcher::drop_appdata(rows);
+            launcher_log(&LOGGED_OK, &format!("Windows Search index answered with variant {v} (SQL level {level}, {generic}): {} rows for {q:?}", rows.len()));
+            return rows;
+        }
+        fails.push_str(&format!("variant {v} (SQL level {level}, {generic}): {why}\n"));
+    }
+    launcher_log(&LOGGED_FAIL, &format!("OLE DB route failed with every variant, switching to PowerShell:\n{fails}"));
+    OLEDB_DEAD.store(true, Ordering::Relaxed);
+    index_files_ps(q)
+}
+
+/// The in-process OLE DB route is rejected by Windows Search on the machines tried (`SetCommandText`
+/// fails with every dialect), so it starts switched off; the code stays for providers that accept it.
+static OLEDB_DEAD: AtomicBool = AtomicBool::new(true);
+/// The SQL level the last successful PowerShell query used (the next one starts there).
+static PS_LEVEL: AtomicUsize = AtomicUsize::new(0);
+static LOGGED_PS: AtomicBool = AtomicBool::new(false);
+
+/// The same index query through Windows PowerShell's `System.Data.OleDb` (the documented
+/// `Search.CollatorDSO` provider). Slower to start (a few hundred ms) than an in-process query
+/// would be, but it runs on the worker thread only, with no window, and gives a readable error.
+fn index_files_ps(q: &str) -> Vec<String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const NO_WINDOW: u32 = 0x0800_0000;
+    const SCRIPT: &str = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; \
+        $c=New-Object System.Data.OleDb.OleDbConnection \"Provider=Search.CollatorDSO;Extended Properties='Application=Windows'\"; \
+        $c.Open(); $m=$c.CreateCommand(); $m.CommandText=$env:NOTCH_SQL; $r=$m.ExecuteReader(); \
+        while($r.Read()){ $r.GetString(0) }; $c.Close()";
+    let mut last_err = String::new();
+    let first = PS_LEVEL.load(Ordering::Relaxed).min(2);
+    for k in 0..launcher::SQL_LEVELS {
+        let level = (first + k) % launcher::SQL_LEVELS;
+        let Some(sql) = launcher::files_sql_level(q, launcher::FILE_FETCH, level) else { return Vec::new() };
+        let child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("NOTCH_SQL", &sql)
+            .creation_flags(NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                last_err = format!("could not start powershell.exe: {e}");
+                break;
+            }
+        };
+        // Wait at most 4 s: the result is a convenience, never worth a stuck worker.
+        let t0 = std::time::Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) if t0.elapsed() < Duration::from_secs(4) => std::thread::sleep(Duration::from_millis(15)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        if let Some(mut o) = child.stdout.take() {
+            let _ = o.read_to_end(&mut out);
+        }
+        if let Some(mut e) = child.stderr.take() {
+            let _ = e.read_to_end(&mut err);
+        }
+        match status {
+            Some(st) if st.success() => {
+                let text = String::from_utf8_lossy(&out);
+                let rows: Vec<String> = text.lines().map(|l| l.trim_start_matches('\u{feff}').trim().to_string()).filter(|l| !l.is_empty()).collect();
+                let rows = launcher::drop_appdata(rows);
+                PS_LEVEL.store(level, Ordering::Relaxed);
+                launcher_log(&LOGGED_PS, &format!("PowerShell index query ok (SQL level {level}): {} rows for {q:?}", rows.len()));
+                return rows;
+            }
+            Some(_) => {
+                let e = String::from_utf8_lossy(&err);
+                last_err = format!("SQL level {level}: {}", e.trim().chars().take(400).collect::<String>());
+            }
+            None => last_err = format!("SQL level {level}: timed out after 4 s"),
+        }
+    }
+    launcher_log(&LOGGED_PS, &format!("PowerShell index query failed: {last_err}"));
+    Vec::new()
 }
 
 // OLE DB identifiers (oledb.h / searchapi.h).
@@ -1340,6 +1517,17 @@ const IID_IROWSET: GUID = oledb_iid(0x0C73_3A7C);
 const IID_IACCESSOR: GUID = oledb_iid(0x0C73_3A8C);
 /// The provider's default SQL dialect (for Windows Search: its own SQL syntax).
 const DBGUID_DEFAULT: GUID = oledb_iid(0xC8B5_21FB);
+/// Other dialect GUIDs a provider may know (oledb.h / the old Indexing Service); the SQL text is
+/// the same, only the provider's name for "Windows Search SQL" differs between versions.
+const DBGUID_SQL: GUID = oledb_iid(0xC8B5_22D7);
+const DBGUID_DBSQL: GUID = oledb_iid(0xC8B5_22DF);
+const DBGUID_MSIDXS: GUID =
+    GUID { data1: 0xF9AE_8980, data2: 0x7E52, data3: 0x11D0, data4: [0x89, 0x64, 0x00, 0xC0, 0x4F, 0xD6, 0x11, 0xD7] };
+const GUID_NULL: GUID = GUID { data1: 0, data2: 0, data3: 0, data4: [0; 8] };
+const DIALECTS: [(&str, &GUID); 5] =
+    [("DBGUID_DEFAULT", &DBGUID_DEFAULT), ("DBGUID_SQL", &DBGUID_SQL), ("DBGUID_DBSQL", &DBGUID_DBSQL), ("DBGUID_MSIDXS", &DBGUID_MSIDXS), ("GUID_NULL", &GUID_NULL)];
+/// Which (SQL level, dialect) pair worked last; the next query starts there.
+static INDEX_VARIANT: AtomicUsize = AtomicUsize::new(0);
 
 const DBTYPE_WSTR: u16 = 0x82;
 const DBPART_VALUE: u32 = 1;
@@ -1407,65 +1595,83 @@ type FnCreate = unsafe extern "system" fn(*mut c_void, *mut c_void, *const GUID,
 
 /// Run one Windows Search SQL query and return the first text column of up to `max` rows.
 /// Every failure (service off, no index, bad SQL) simply yields no rows.
-unsafe fn search_index(sql: &str, max: usize) -> Vec<String> {
+unsafe fn search_index(sql: &str, dialect: &GUID, max: usize, why: &mut String) -> Vec<String> {
     let mut out = Vec::new();
     let mut raw: *mut c_void = null_mut();
-    if CoCreateInstance(&CLSID_COLLATOR_DATA_SOURCE, null_mut(), CLSCTX_INPROC_SERVER, &IID_IDB_INITIALIZE, &mut raw) < 0 {
+    let hr = CoCreateInstance(&CLSID_COLLATOR_DATA_SOURCE, null_mut(), CLSCTX_INPROC_SERVER, &IID_IDB_INITIALIZE, &mut raw);
+    if hr < 0 {
+        *why = format!("CoCreateInstance(Search.CollatorDSO) failed: HRESULT {:#010x}", hr as u32);
         return out;
     }
     let source = Com(raw);
     if !source.ok() {
+        *why = "no IDBInitialize".to_string();
         return out;
     }
     // IDBInitialize: 3 = Initialize
     let init: unsafe extern "system" fn(*mut c_void) -> i32 = source.method(3);
-    if init(source.0) < 0 {
+    let hr = init(source.0);
+    if hr < 0 {
+        *why = format!("IDBInitialize::Initialize failed: HRESULT {:#010x}", hr as u32);
         return out;
     }
     let create_session = source.query(&IID_IDB_CREATE_SESSION);
     if !create_session.ok() {
+        *why = "no IDBCreateSession".to_string();
         return out;
     }
     // IDBCreateSession: 3 = CreateSession (returns the session as the interface we ask for)
     let mut raw: *mut c_void = null_mut();
     let f: FnCreate = create_session.method(3);
-    if f(create_session.0, null_mut(), &IID_IDB_CREATE_COMMAND, &mut raw) < 0 {
+    let hr = f(create_session.0, null_mut(), &IID_IDB_CREATE_COMMAND, &mut raw);
+    if hr < 0 {
+        *why = format!("IDBCreateSession::CreateSession failed: HRESULT {:#010x}", hr as u32);
         return out;
     }
     let session = Com(raw);
     if !session.ok() {
+        *why = "no session".to_string();
         return out;
     }
     // IDBCreateCommand: 3 = CreateCommand
     let mut raw: *mut c_void = null_mut();
     let f: FnCreate = session.method(3);
-    if f(session.0, null_mut(), &IID_ICOMMAND_TEXT, &mut raw) < 0 {
+    let hr = f(session.0, null_mut(), &IID_ICOMMAND_TEXT, &mut raw);
+    if hr < 0 {
+        *why = format!("IDBCreateCommand::CreateCommand failed: HRESULT {:#010x}", hr as u32);
         return out;
     }
     let command = Com(raw);
     if !command.ok() {
+        *why = "no command".to_string();
         return out;
     }
     // ICommandText: 4 = Execute, 7 = SetCommandText (3 = Cancel, 5 = GetDBSession, 6 = GetCommandText)
     let set_text: unsafe extern "system" fn(*mut c_void, *const GUID, *const u16) -> i32 = command.method(7);
     let text = wide(sql);
-    if set_text(command.0, &DBGUID_DEFAULT, text.as_ptr()) < 0 {
+    let hr = set_text(command.0, dialect, text.as_ptr());
+    if hr < 0 {
+        *why = format!("ICommandText::SetCommandText failed: HRESULT {:#010x}", hr as u32);
         return out;
     }
     let execute: unsafe extern "system" fn(*mut c_void, *mut c_void, *const GUID, *mut c_void, *mut isize, *mut *mut c_void) -> i32 =
         command.method(4);
     let mut raw: *mut c_void = null_mut();
-    if execute(command.0, null_mut(), &IID_IROWSET, null_mut(), null_mut(), &mut raw) < 0 {
+    let hr = execute(command.0, null_mut(), &IID_IROWSET, null_mut(), null_mut(), &mut raw);
+    if hr < 0 {
+        *why = format!("ICommand::Execute failed: HRESULT {:#010x}", hr as u32);
         return out;
     }
     let rowset = Com(raw);
     if !rowset.ok() {
+        *why = "no rowset".to_string();
         return out;
     }
 
     // One accessor: column 1 as a NUL-terminated UTF-16 string at offset 0 of the row buffer.
     let accessor = rowset.query(&IID_IACCESSOR);
     if !accessor.ok() {
+        *why = "no IAccessor".to_string();
         return out;
     }
     let binding = DbBinding {
@@ -1490,7 +1696,9 @@ unsafe fn search_index(sql: &str, max: usize) -> Vec<String> {
         accessor.method(4);
     let release_accessor: unsafe extern "system" fn(*mut c_void, usize, *mut u32) -> i32 = accessor.method(6);
     let mut hacc = 0usize;
-    if create_accessor(accessor.0, DBACCESSOR_ROWDATA, 1, &binding, 0, &mut hacc, null_mut()) < 0 || hacc == 0 {
+    let hr = create_accessor(accessor.0, DBACCESSOR_ROWDATA, 1, &binding, 0, &mut hacc, null_mut());
+    if hr < 0 || hacc == 0 {
+        *why = format!("IAccessor::CreateAccessor failed: HRESULT {:#010x}", hr as u32);
         return out;
     }
 
@@ -1511,7 +1719,11 @@ unsafe fn search_index(sql: &str, max: usize) -> Vec<String> {
         let mut rows = handles.as_mut_ptr();
         // `rows` is not null, so the provider fills our array instead of allocating one.
         let hr = get_next(rowset.0, 0, 0, want as isize, &mut got, &mut rows);
-        if hr < 0 || got == 0 {
+        if hr < 0 {
+            *why = format!("IRowset::GetNextRows failed: HRESULT {:#010x}", hr as u32);
+            break;
+        }
+        if got == 0 {
             break;
         }
         for &h in &handles[..got.min(handles.len())] {

@@ -382,7 +382,13 @@ impl App {
         let hover_mode = !self.expanded && !self.lau_tall && self.cfg.expand_on == ExpandOn::Hover;
         // A file drag can only reach the island if the window is hit-testable: while the button
         // is held with the pointer on the collapsed island, stop being click-through.
-        let drag_armed = self.cfg.shelf_peek && !self.game_bar && win::lmb_down() && self.hot_rect().contains(self.cursor.0, self.cursor.1);
+        // The zone is generous (a drag is aimed less precisely than a hover) and, while the launcher
+        // is open, ignored: the panel takes the pointer.
+        let drag_armed = self.cfg.shelf_peek
+            && !self.game_bar
+            && !self.lau_tall
+            && win::lmb_down()
+            && self.hot_rect().inflate(24.0).contains(self.cursor.0, self.cursor.1);
         self.win.set_click_through(self.game_bar || (hover_mode && self.peek_link().is_none() && !drag_armed));
 
         // Render at most `fps_cap` times per second.
@@ -1898,6 +1904,12 @@ impl App {
                 self.close_launcher(true);
                 self.paste_row(i, now);
             }
+            A::Copy(text) => {
+                self.close_launcher(true);
+                let info = PeekInfo::new(PeekKind::Clip, "Copied".to_string(), single_line(&text, 40));
+                let _ = self.clip_tx.send(ClipCmd::Write(text));
+                self.start_peek(info, PEEK_MS, now);
+            }
             A::Run(cmd) => {
                 self.close_launcher(true);
                 self.run_command(cmd, now);
@@ -1938,6 +1950,53 @@ impl App {
                     self.expand();
                 }
             }
+            C::Stopwatch => {
+                self.timer_mode = TimerMode::Stopwatch;
+                self.stopwatch.reset();
+                let t = self.clock_ms(now);
+                self.stopwatch.toggle(t); // from stopped to running
+                self.last_timer_secs = u64::MAX;
+                let info = PeekInfo::new(PeekKind::Timer, "Stopwatch started".to_string(), "see the Timer tab".to_string());
+                self.start_peek(info, PEEK_MS, now);
+            }
+            C::StopTimer => {
+                self.timer.reset();
+                self.stopwatch.reset();
+                self.last_timer_secs = u64::MAX;
+                let info = PeekInfo::new(PeekKind::Timer, "Timer stopped".to_string(), "countdown and stopwatch reset".to_string());
+                self.start_peek(info, PEEK_MS, now);
+            }
+            C::Pin => self.toggle_pin(),
+            C::System(sc) => {
+                let (exe, args) = sc.program();
+                win::run_hidden(exe, args);
+                if matches!(sc, launcher::SysCmd::Restart | launcher::SysCmd::Shutdown) {
+                    let what = if sc == launcher::SysCmd::Restart { "Restarting" } else { "Shutting down" };
+                    let info = PeekInfo::new(
+                        PeekKind::Timer,
+                        format!("{what} in {} s", launcher::POWER_DELAY_SECS),
+                        "undo: > cancel shutdown".to_string(),
+                    );
+                    self.start_peek(info, (launcher::POWER_DELAY_SECS as u64) * 1000, now);
+                }
+            }
+            C::Shell(target) => win::open_in_editor(Path::new(target)),
+            C::ReloadConfig => {
+                self.reload_config();
+                let info = PeekInfo::new(PeekKind::Notification, "Config reloaded".to_string(), "config.ini".to_string());
+                self.start_peek(info, PEEK_MS, now);
+            }
+            C::OpenConfig => {
+                if let Some(p) = config::ensure_template() {
+                    win::open_in_editor(&p);
+                }
+            }
+            C::OpenSounds => {
+                if let Some(p) = sound::prepare_folder() {
+                    win::open_in_editor(&p);
+                }
+            }
+            C::Quit => unsafe { PostQuitMessage(0) },
             C::ClearClipboard => {
                 self.clip.clear_unpinned();
                 self.scroll_target = 0.0;
