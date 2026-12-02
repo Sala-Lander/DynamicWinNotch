@@ -173,10 +173,18 @@ impl Stopwatch {
 
 /// Add a reminder `minutes` from now. Dropped silently once `MAX_REMINDERS` are already pending.
 pub fn add_reminder(list: &mut Vec<u64>, now: u64, minutes: u32) {
-    if list.len() < MAX_REMINDERS {
-        list.push(now + minutes as u64 * MIN_MS);
-        list.sort_unstable();
+    add_reminder_secs(list, now, minutes as u64 * 60);
+}
+
+/// Add a reminder `secs` from now and return when it fires; `None` once `MAX_REMINDERS` are pending.
+pub fn add_reminder_secs(list: &mut Vec<u64>, now: u64, secs: u64) -> Option<u64> {
+    if list.len() >= MAX_REMINDERS {
+        return None;
     }
+    let due = now + secs * 1000;
+    list.push(due);
+    list.sort_unstable();
+    Some(due)
 }
 
 /// Remove and return every reminder that is due by `now` (soonest first).
@@ -334,6 +342,19 @@ mod tests {
         assert_eq!(due, [10 * MIN_MS, 30 * MIN_MS]);
         assert_eq!(list, [60 * MIN_MS]);
         assert!(take_due(&mut list, 31 * MIN_MS).is_empty()); // already removed, no re-fire
+    }
+
+    #[test]
+    fn reminders_in_seconds_report_their_time_and_respect_the_cap() {
+        let mut list = Vec::new();
+        assert_eq!(add_reminder_secs(&mut list, 500, 90), Some(90_500));
+        assert_eq!(add_reminder_secs(&mut list, 500, 30), Some(30_500));
+        assert_eq!(list, vec![30_500, 90_500]);
+        for _ in 0..MAX_REMINDERS {
+            add_reminder_secs(&mut list, 0, 60);
+        }
+        assert_eq!(list.len(), MAX_REMINDERS);
+        assert_eq!(add_reminder_secs(&mut list, 0, 60), None);
     }
 
     #[test]

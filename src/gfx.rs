@@ -167,10 +167,11 @@ struct Glyph {
     cov: Vec<u8>,
 }
 
-/// Face 0 = regular, 1 = semibold, 2.. = lazily loaded fallbacks (symbols, CJK).
-const FACE_FILES: [&str; 7] =
-    ["segoeui.ttf", "seguisb.ttf", "seguisym.ttf", "msyh.ttc", "YuGothM.ttc", "malgun.ttf", "simsun.ttc"];
-const FALLBACK_ORDER: [usize; 6] = [0, 2, 3, 4, 5, 6];
+/// Face 0 = regular, 1 = semibold, 2.. = lazily loaded fallbacks (symbols, emoji, CJK). Emoji are
+/// drawn from the outlines of the emoji font, so they are single-coloured.
+const FACE_FILES: [&str; 8] =
+    ["segoeui.ttf", "seguisb.ttf", "seguisym.ttf", "msyh.ttc", "YuGothM.ttc", "malgun.ttf", "simsun.ttc", "seguiemj.ttf"];
+const FALLBACK_ORDER: [usize; 7] = [0, 2, 7, 3, 4, 5, 6];
 
 pub struct Fonts {
     faces: Vec<Option<FontVec>>,

@@ -51,6 +51,8 @@ pub enum Id {
     LockPeek,
     BtPeek,
     PrivacyDot,
+    DownloadPeek,
+    WifiPeek,
     Dnd,
     SoundsOn,
     SoundVolume,
@@ -87,7 +89,7 @@ pub struct Row {
     pub ctl: Ctl,
 }
 
-pub const ROWS: [Row; 37] = [
+pub const ROWS: [Row; 39] = [
     Row { id: Id::ExpandOn, label: "Expand on", ctl: Ctl::Seg(&["Hover", "Click"]) },
     Row { id: Id::Style, label: "Style", ctl: Ctl::Seg(&["Notch", "Island"]) },
     Row { id: Id::Accent, label: "Accent colour", ctl: Ctl::Swatch },
@@ -102,6 +104,8 @@ pub const ROWS: [Row; 37] = [
     Row { id: Id::LockPeek, label: "Caps / Num Lock peek", ctl: Ctl::Toggle },
     Row { id: Id::BtPeek, label: "Bluetooth peek", ctl: Ctl::Toggle },
     Row { id: Id::PrivacyDot, label: "Mic & camera indicator", ctl: Ctl::Toggle },
+    Row { id: Id::DownloadPeek, label: "Download progress peek", ctl: Ctl::Toggle },
+    Row { id: Id::WifiPeek, label: "Wi-Fi peek", ctl: Ctl::Toggle },
     Row { id: Id::Dnd, label: "Do not disturb", ctl: Ctl::Seg(&["Off", "On", "Games"]) },
     Row { id: Id::Privacy, label: "Skip password managers", ctl: Ctl::Toggle },
     Row { id: Id::HistorySize, label: "Clipboard history", ctl: Ctl::Step },
@@ -180,12 +184,14 @@ pub fn grid_label(id: Id) -> &'static str {
         Id::LockPeek => "Caps / Num Lock",
         Id::BtPeek => "Bluetooth",
         Id::PrivacyDot => "Mic & camera",
+        Id::DownloadPeek => "Downloads",
+        Id::WifiPeek => "Wi-Fi",
         Id::ShelfPeek => "Drag to shelf",
         _ => row(id).label,
     }
 }
 
-pub const MAX_PAGE_ROWS: usize = 9;
+pub const MAX_PAGE_ROWS: usize = 12;
 
 /// The rows currently shown on a category page (some depend on other settings).
 #[derive(Clone, Copy, Debug)]
@@ -224,6 +230,8 @@ pub fn rows_of(cat: Cat, c: &Config) -> RowList {
             Id::LockPeek,
             Id::BtPeek,
             Id::PrivacyDot,
+            Id::DownloadPeek,
+            Id::WifiPeek,
             Id::ShelfPeek,
         ]),
         Cat::Sounds => {
@@ -341,9 +349,9 @@ pub fn card_rect(content: Rect, i: usize) -> Rect {
 }
 
 pub const CHIP_W_GRID: f32 = 134.0;
-pub const CHIP_H_GRID: f32 = 34.0;
+pub const CHIP_H_GRID: f32 = 25.0;
 const GRID_GAP_X: f32 = 7.0;
-const GRID_GAP_Y: f32 = 5.0;
+const GRID_GAP_Y: f32 = 4.0;
 
 /// Switch `i` (3 per row) of the Peeks grid.
 pub fn grid_rect(content: Rect, i: usize) -> Rect {
@@ -489,6 +497,8 @@ fn toggle_cfg(id: Id, c: &Config) -> bool {
         Id::LockPeek => c.lock_peek,
         Id::BtPeek => c.bt_peek,
         Id::PrivacyDot => c.privacy_dot,
+        Id::DownloadPeek => c.download_peek,
+        Id::WifiPeek => c.wifi_peek,
         Id::ShelfPeek => c.shelf_peek,
         Id::SoundsOn => c.sounds,
         Id::UiSounds => c.ui_sounds,
@@ -614,6 +624,8 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
         Id::LockPeek => c.lock_peek = !c.lock_peek,
         Id::BtPeek => c.bt_peek = !c.bt_peek,
         Id::PrivacyDot => c.privacy_dot = !c.privacy_dot,
+        Id::DownloadPeek => c.download_peek = !c.download_peek,
+        Id::WifiPeek => c.wifi_peek = !c.wifi_peek,
         Id::ShelfPeek => c.shelf_peek = !c.shelf_peek,
         Id::ShelfMode => c.shelf_mode = if sub == 1 { ShelfMode::Copies } else { ShelfMode::Links },
         Id::ShelfExpire => {
@@ -786,14 +798,14 @@ mod tests {
             assert_eq!(row(id).ctl, Ctl::Toggle, "{id:?}");
             assert!(!grid_label(id).is_empty());
         }
-        assert!(rows_of(Cat::Peeks, &c).len() <= 9);
+        assert!(rows_of(Cat::Peeks, &c).len() <= MAX_PAGE_ROWS);
     }
 
     #[test]
     fn cards_and_grid_fit_the_content_area_without_overlap() {
         let content = geo(LStyle::Notch).content;
         let rects: Vec<Rect> = (0..6).map(|i| card_rect(content, i)).collect();
-        let grid: Vec<Rect> = (0..9).map(|i| grid_rect(content, i)).collect();
+        let grid: Vec<Rect> = (0..MAX_PAGE_ROWS).map(|i| grid_rect(content, i)).collect();
         for set in [&rects, &grid] {
             for (i, r) in set.iter().enumerate() {
                 assert!(r.x >= content.x - 0.01 && r.right() <= content.right() + 0.01, "{i}");
@@ -867,7 +879,7 @@ mod tests {
             assert!(!s.is_empty() && s.chars().count() <= 20, "{cat:?}: {s}");
         }
         assert_eq!(summary(Cat::Sounds, &Config { sounds: false, ..c.clone() }), "Off");
-        assert_eq!(summary(Cat::Peeks, &Config::default()), "8 of 9 on".to_string());
+        assert_eq!(summary(Cat::Peeks, &Config::default()), "10 of 11 on".to_string());
     }
 
     #[test]
@@ -888,7 +900,7 @@ mod tests {
         assert_eq!(apply(&mut c, false, Id::ShelfPeek, 0), Action::Changed);
         assert!(!c.shelf_peek);
         assert!(rows_of(Cat::Peeks, &c).as_slice().contains(&Id::ShelfPeek));
-        assert_eq!(rows_of(Cat::Peeks, &c).len(), 9);
+        assert_eq!(rows_of(Cat::Peeks, &c).len(), 11);
         assert_eq!(grid_label(Id::ShelfPeek), "Drag to shelf");
         assert_eq!(apply(&mut c, false, Id::ShelfMode, 1), Action::Changed);
         assert_eq!(c.shelf_mode, ShelfMode::Copies);

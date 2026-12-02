@@ -1,7 +1,7 @@
 //! Tiny `key = value` config file: `%APPDATA%\NotchIsland\config.ini`.
 //! Missing file or unknown keys are fine; every value is clamped to a sane range.
 
-use crate::launcher::Hotkey;
+use crate::launcher::{parse_shortcut, Hotkey, Shortcut, MAX_USER_SHORTCUTS};
 use crate::layout::{Style, Tab};
 use std::path::PathBuf;
 
@@ -203,6 +203,12 @@ pub struct Config {
     pub bt_peek: bool,
     /// Coloured dot while an app uses the microphone (orange) or camera (green).
     pub privacy_dot: bool,
+    /// Peek with size and speed while a browser download is running, and when it finishes.
+    pub download_peek: bool,
+    /// Folder watched for partial downloads; empty = the user's Downloads folder.
+    pub downloads_dir: String,
+    /// Peek when Wi-Fi connects (network, link speed, latency) or disconnects.
+    pub wifi_peek: bool,
     pub dnd: Dnd,
     /// Open the Shelf when you drag a file towards the island.
     pub shelf_peek: bool,
@@ -210,6 +216,10 @@ pub struct Config {
     pub shelf_expire: ShelfExpire,
     /// Global hotkey that toggles the launcher; `None` = launcher off.
     pub launcher_hotkey: Option<Hotkey>,
+    /// Currency of the second row under a currency conversion ("gbp"); empty = no second row.
+    pub currency_also: String,
+    /// `cmd.<name>` and `web.<name>` lines, in file order.
+    pub shortcuts: Vec<Shortcut>,
 }
 
 impl Default for Config {
@@ -249,11 +259,16 @@ impl Default for Config {
             lock_peek: true,
             bt_peek: true,
             privacy_dot: true,
+            download_peek: true,
+            downloads_dir: String::new(),
+            wifi_peek: true,
             dnd: Dnd::Off,
             shelf_peek: true,
             shelf_mode: ShelfMode::Links,
             shelf_expire: ShelfExpire::Day,
             launcher_hotkey: Some(Hotkey::DEFAULT),
+            currency_also: String::new(),
+            shortcuts: Vec::new(),
         }
     }
 }
@@ -356,6 +371,9 @@ pub fn parse(text: &str) -> Config {
             "lock_peek" => c.lock_peek = truthy(v),
             "bt_peek" => c.bt_peek = truthy(v),
             "privacy_dot" => c.privacy_dot = truthy(v),
+            "download_peek" => c.download_peek = truthy(v),
+            "downloads_dir" if v.len() <= 260 => c.downloads_dir = v.to_string(),
+            "wifi_peek" => c.wifi_peek = truthy(v),
             "dnd" => {
                 c.dnd = match v.to_ascii_lowercase().as_str() {
                     "on" | "1" | "true" | "yes" => Dnd::On,
@@ -381,6 +399,19 @@ pub fn parse(text: &str) -> Config {
                     c.launcher_hotkey = None;
                 } else if let Some(h) = Hotkey::parse(v) {
                     c.launcher_hotkey = Some(h);
+                }
+            }
+            "currency_also" => {
+                let code = v.trim().to_ascii_lowercase();
+                c.currency_also = if crate::convert::code_of(&code).is_some() { code } else { String::new() };
+            }
+            _ if k.starts_with("cmd.") || k.starts_with("web.") => {
+                if let Some(sc) = parse_shortcut(&k, v) {
+                    // A repeated key replaces the earlier line.
+                    c.shortcuts.retain(|o| !(o.kind == sc.kind && o.name == sc.name));
+                    if c.shortcuts.len() < MAX_USER_SHORTCUTS {
+                        c.shortcuts.push(sc);
+                    }
                 }
             }
             "gamebar_items" => c.game_items = gb::parse(v),
@@ -413,6 +444,21 @@ pub fn shelf_list() -> Option<PathBuf> {
     Some(path()?.parent()?.join("shelf.txt"))
 }
 
+/// How often and how recently the launcher opened each app and file.
+pub fn usage_file() -> Option<PathBuf> {
+    Some(path()?.parent()?.join("usage.txt"))
+}
+
+/// The task list of the Tasks tab.
+pub fn tasks_file() -> Option<PathBuf> {
+    Some(path()?.parent()?.join("tasks.txt"))
+}
+
+/// The cached ECB exchange rates.
+pub fn rates_file() -> Option<PathBuf> {
+    Some(path()?.parent()?.join("rates.txt"))
+}
+
 pub fn load() -> Config {
     path()
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -431,7 +477,7 @@ pub fn render(c: &Config) -> String {
         Some((r, g, bl)) => format!("#{r:02X}{g:02X}{bl:02X}"),
         None => "auto".to_string(),
     };
-    format!(
+    let mut out = format!(
         "\
 # Notch Island settings. Lines starting with # are comments.
 # Most of these can also be changed in the Settings tab; use the tray menu -> \"Reload config\"
@@ -444,7 +490,7 @@ expand_on = {expand}
 # island = floating pill, a few pixels below the top edge
 style = {style}
 
-# Tab shown first: media | clipboard | system | timer | shelf | settings
+# Tab shown first: media | clipboard | system | timer | tasks | shelf | settings
 start_tab = {tab}
 
 # Milliseconds the pointer must rest on the notch before it expands (hover mode).
@@ -509,11 +555,15 @@ hotkey = {hotkey}
 
 # ---- Launcher ----------------------------------------------------------------------------
 # A search panel that springs out of the notch: apps (Start Menu), files (Windows Search index),
-# Google and your clipboard history; start with > for commands (timer 5m, instellingen, klembord
-# wissen). This global hotkey opens and closes it. Modifiers ctrl, alt, shift, win plus one key
+# Google and your clipboard history; start with > for commands (timer 5m, settings, clear
+# clipboard), win to switch windows or : for emoji (:fire). Tab on a file row opens its actions.
+# This global hotkey opens and closes it. Modifiers ctrl, alt, shift, win plus one key
 # (a-z, 0-9, f1-f24, space, enter, tab, `, ...), e.g. ctrl+alt+space or win+shift+k. \"off\" turns the
 # launcher off. If another program already owns the combination, the island says so - pick another.
 launcher_hotkey = {launcher}
+
+# A second row under currency conversions, in this currency (e.g. gbp). Empty = off.
+currency_also = {also}
 
 # Hide the island while a full-screen app, game or presentation is running (1/0).
 hide_fullscreen = {hide}
@@ -554,6 +604,16 @@ bt_peek = {btpeek}
 # Dot on the collapsed island while an app uses the microphone (orange) or camera (green) (1/0).
 privacy_dot = {privdot}
 
+# Peek with size and speed while a browser download runs (Chrome, Edge, Firefox partial files),
+# and when it is finished (1/0).
+download_peek = {dlpeek}
+
+# Folder to watch for downloads. Empty = your Downloads folder. Applies after a restart.
+downloads_dir = {dldir}
+
+# Peek when Wi-Fi connects (network name, link speed, latency) or disconnects (1/0).
+wifi_peek = {wifipeek}
+
 # Do not disturb: off | on | games (only while a full-screen app runs). Mutes track, clipboard,
 # notification, Bluetooth and mic / camera peeks; volume, lock keys, timer and battery stay.
 dnd = {dnd}
@@ -576,6 +636,13 @@ fps_cap = {fps}
 
 # auto = taken from the album art, or a fixed colour such as #7AA8FF
 accent = {accent}
+
+# ---- Launcher shortcuts -------------------------------------------------------------------
+# cmd.<name> = [label |] <file, program, URI or command line>   (type the name, Enter runs it)
+# web.<name> = [label |] https://host/?q=%s                    (type: name some text; %s is the text)
+# Examples:
+#   cmd.code = Visual Studio Code | C:\\Users\\you\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe
+#   web.gh = GitHub search | https://github.com/search?q=%s
 ",
         expand = if c.expand_on == ExpandOn::Click { "click" } else { "hover" },
         style = if c.style == Style::Island { "island" } else { "notch" },
@@ -612,6 +679,7 @@ accent = {accent}
         privacy = b(c.privacy_filter),
         hotkey = b(c.hotkey),
         launcher = c.launcher_hotkey.map_or_else(|| "off".to_string(), |h| h.render()),
+        also = c.currency_also,
         hide = b(c.hide_fullscreen),
         fsmode = if c.fullscreen_mode == FullscreenMode::GameBar { "gamebar" } else { "hide" },
         notif = b(c.notifications),
@@ -624,6 +692,9 @@ accent = {accent}
         lockpeek = b(c.lock_peek),
         btpeek = b(c.bt_peek),
         privdot = b(c.privacy_dot),
+        dlpeek = b(c.download_peek),
+        dldir = c.downloads_dir,
+        wifipeek = b(c.wifi_peek),
         dnd = match c.dnd {
             Dnd::Off => "off",
             Dnd::On => "on",
@@ -638,7 +709,13 @@ accent = {accent}
             ShelfExpire::Day => "1d",
             ShelfExpire::OnQuit => "quit",
         },
-    )
+    );
+    // Written back so saving the settings never drops the user's shortcuts.
+    for sc in &c.shortcuts {
+        out.push_str(&sc.to_line());
+        out.push('\n');
+    }
+    out
 }
 
 /// Write the default file if there is no config yet; returns the file path.
@@ -713,15 +790,44 @@ mod tests {
             lock_peek: false,
             bt_peek: false,
             privacy_dot: false,
+            download_peek: false,
+            downloads_dir: "D:\\Incoming".into(),
+            wifi_peek: false,
             dnd: Dnd::Games,
             shelf_peek: false,
             shelf_mode: ShelfMode::Copies,
             shelf_expire: ShelfExpire::OnQuit,
             launcher_hotkey: Some(Hotkey { mods: crate::launcher::modk::WIN | crate::launcher::modk::SHIFT, vk: 0x4B }),
+            currency_also: "gbp".into(),
+            shortcuts: vec![
+                parse_shortcut("cmd.code", "Code | C:\\Apps\\Code.exe").unwrap(),
+                parse_shortcut("web.gh", "GitHub | https://github.com/search?q=%s").unwrap(),
+                parse_shortcut("cmd.pipe", "Dir | cmd /c dir | more").unwrap(),
+            ],
         };
         assert_eq!(parse(&render(&c)), c);
         let off = Config { launcher_hotkey: None, ..Config::default() };
         assert_eq!(parse(&render(&off)), off);
+    }
+
+    #[test]
+    fn shortcuts_and_second_currency_parse() {
+        let c = parse("currency_also = GBP\ncmd.a = A | x.exe\nweb.w = https://w.example/?q=%s\nCMD.A = Again | y.exe\ncmd.bad =\nweb.bad = nothing");
+        assert_eq!(c.currency_also, "gbp");
+        assert_eq!(c.shortcuts.len(), 2);
+        // the repeated key replaced the first line
+        assert_eq!((c.shortcuts[1].label.as_str(), c.shortcuts[1].target.as_str()), ("Again", "y.exe"));
+        assert_eq!(parse("currency_also = zzz").currency_also, "");
+        assert!(parse("").shortcuts.is_empty());
+        // the shipped template still carries them after a settings save
+        let text = render(&c);
+        assert!(text.contains("web.w = w | https://w.example/?q=%s"));
+        assert_eq!(parse(&text).shortcuts, c.shortcuts);
+        // the examples in the template are comments, not shortcuts
+        assert!(parse(&render(&Config::default())).shortcuts.is_empty());
+        // the list is capped
+        let many: String = (0..60).map(|i| format!("cmd.n{i} = x\n")).collect();
+        assert_eq!(parse(&many).shortcuts.len(), crate::launcher::MAX_USER_SHORTCUTS);
     }
 
     #[test]

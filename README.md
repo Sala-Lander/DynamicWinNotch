@@ -2,7 +2,7 @@
 
 A dynamic-island style overlay for the top edge of your Windows desktop.
 A matte-black pill sits at the top centre of the screen; point at it and it springs open into a
-small control surface with six tabs.
+small control surface with seven tabs.
 
 | Tab | What it does |
 |---|---|
@@ -10,6 +10,7 @@ small control surface with six tabs.
 | **Clipboard** | History of everything you copy: **text, links** (host highlighted), **colours** (`#RRGGBB`, `rgb(...)` get a swatch), **files** (Explorer copies) and **images** (thumbnail in the row; screenshots, "Copy image" in a browser, ...). A **search box** at the top filters the list live (case-insensitive, matches the preview text). Click a row to copy it back (images go back as images), right-click to pin, middle-click to delete, wheel to scroll, "Clear" to wipe unpinned items. |
 | **System** | CPU, GPU, memory and battery as live ring gauges, plus thread count, used/total RAM, charge state and live **network throughput** (down / up, auto-scaled B·s⁻¹ / KB·s⁻¹ / MB·s⁻¹; switchable with *Live network speed*). |
 | **Timer** | Three modes, cycled with the header's mode label (where "Clear" sits on the Clipboard tab): **Countdown** (presets, start / pause / reset, +-1 min, wheel to adjust; peeks and sounds at zero), **Stopwatch** (start / pause / reset, counts up), **Reminders** (quick-add +10 / +30 / +60 min, up to 5 pending at once, "Clear all"; each one peeks and sounds when it comes due). |
+| **Tasks** | A checklist. Type in the add field (`call Anna due 17:00`, `send report due tomorrow 9:30`) and press **Enter**; click the circle to tick a task, **x** (or right-click) removes it, **Clear done** empties the finished ones. Open tasks are ordered by due time. A peek appears 10 minutes before a task is due and again when it is due. Tasks are kept in `tasks.txt` next to `config.ini`. |
 | **Shelf** | A temporary place for files. **Drag a file onto the island** (it opens the Shelf by itself) and let go: the file waits there as a tile with a type icon, name and size. **Click** a tile to open it, **drag it out** into any app (Explorer, mail, a chat, an upload box) to use it, **x** (or middle-click) removes it from the shelf, **Clear** empties it, swipe left/right (or scroll) past five tiles. The collapsed pill shows a small tray and the item count while something waits. See **Shelf** below. |
 | **Settings** | Every option in the island itself, in six categories: a home page of cards (each with a live summary) opens a category page, **Back** returns. *Look & feel* (style, accent colour, album art, equalizer), *General* (expand mode, hover delay, frame rate, start with Windows, config file), *Peeks* (every peek switch in one grid), *Sounds* (see below), *Focus & games* (do not disturb, full-screen hiding and behaviour, game-bar readout chips) and *Data* (clipboard images, password-manager filter, history size, live network speed, shelf keeps / clears). Changes apply immediately and are saved to `config.ini`. |
 
@@ -39,11 +40,12 @@ detection, settings model, timer, battery-alert logic, config round-trip and hel
   battery events (charger plugged in / removed, battery low (20 %) and critical (10 %), fully
   charged), on a new Windows toast notification (click the peek to open the app), when the volume
   or (laptop) screen brightness changes (with a level bar), when Caps Lock / Num Lock is switched,
-  when a Bluetooth device connects or disconnects, and when an app starts using the microphone or
-  camera.
+  when a Bluetooth device connects or disconnects, when an app starts using the microphone or
+  camera, while a browser download is running (name, size so far, speed; plus a "Download
+  complete" peek) and when Wi-Fi connects (network name, link speed, latency) or disconnects.
 * While an app uses the camera / microphone a green / orange dot stays on the collapsed island.
 * **Do not disturb** (`on`, or `games` = only while a full-screen app runs) mutes the track,
-  clipboard, notification, Bluetooth and mic / camera peeks; volume, brightness, lock-key, timer and
+  clipboard, notification, Bluetooth, mic / camera, download and Wi-Fi peeks; volume, brightness, lock-key, timer and
   battery peeks stay because they answer something you just did.
 * While a full-screen app, game or presentation is running, the island either hides itself or, if
   `fullscreen_mode` is set to **game bar**, shrinks into a tiny click-through bar at the top of the
@@ -61,7 +63,7 @@ created on first run and rewritten (with comments) whenever you change a setting
 `clip_images`, `image_budget_mb` (compressed-image memory budget, 8-512), `album_art`, `equalizer`,
 `auto_peek`, `power_alerts`, `privacy_filter`, `hotkey`, `launcher_hotkey` (default `ctrl+alt+space`, `off` disables it), `hide_fullscreen`, `fps_cap`,
 `notifications` (toast-notification peeks - see **Limitations**), `volume_peek`, `brightness_peek`,
-`lock_peek`, `bt_peek`, `privacy_dot`, `shelf_peek` (all 1/0), `dnd` (`off` / `on` / `games`), `fullscreen_mode`
+`lock_peek`, `bt_peek`, `privacy_dot`, `download_peek`, `wifi_peek`, `shelf_peek` (all 1/0), `downloads_dir` (folder watched for downloads, empty = your Downloads folder, applies after a restart), `dnd` (`off` / `on` / `games`), `fullscreen_mode`
 (`hide` or `gamebar`, what `hide_fullscreen` switches to when triggered), `gamebar_items`
 (comma list of `fps,low1,low01,frametime,cpu,gpu,ram,ping,net`, or `none`), `ping_host` (default
 `1.1.1.1`), `net_speed` (live network throughput, 1/0), the sound keys (see **Sounds**), the shelf keys
@@ -78,15 +80,46 @@ Up / Down / Tab / PgUp / PgDn / Home / End move the selection, **Enter** or a cl
 Without a prefix the sections are, in this order (empty ones are left out): **Calculator** (type `2*(3+4)`,
 `sqrt(16)+1`, `1,5*2`: Enter copies the result), **Apps** (Start Menu shortcuts), **Files** (at most 8, newest first),
 **Web** and **Clipboard** (pastes into the window you came from). The Web section has "Search Google for ...", an
-"Open ..." row when you type an address (`github.com/foo`, `www.nu.nl`) and a site search for the prefixes
-`yt` (YouTube), `maps`, `wiki` (Wikipedia, nl) and `gh` (GitHub): `yt rust tutorial`.
+"Open ..." row when you type an address (`github.com/foo`, `www.example.org`) and a site search for the prefixes
+`yt` (YouTube), `maps`, `wiki` (Wikipedia) and `gh` (GitHub): `yt rust tutorial`.
 
 Files come from the Windows Search index; when that is off, still warming up or does not cover a folder, the launcher
 also looks through Desktop, Documents, Downloads, Pictures, Videos and Music (and their OneDrive twins), bounded to
-about 0.4 s. `%APPDATA%\NotchIsland\launcher.log` records the first index answer or failure of each run, so you can see which
-path found your files.
+about 0.4 s.
 
-Type `>` for commands (all also by their Dutch names, and by any word of the name: `> bin` finds Recycle Bin):
+**Conversions** go in the calculator row: `5 km in miles`, `72 f to c`, `1.5 kg to lb`, `100 km/h to mph`, `2 gb in mb`,
+`20 usd in eur`. Currency rates are the ECB daily reference rates, downloaded at most once per 24 hours the first time
+you type a currency conversion and cached in `%APPDATA%\NotchIsland\rates.txt`. If the download fails the row says
+"Rates unavailable" (older cached rates are still used), and it is retried after 10 minutes. The row shows how old the
+rate is ("rate from ECB, yesterday"). Set `currency_also = gbp` in `config.ini` for a second row in another currency.
+
+**Recent and frequent**: with an empty query the panel lists recent apps and files (one "Recent" section), open windows
+and the clipboard.
+Launch counts are kept in `usage.txt` next to `config.ini`; frequently launched apps rank a little higher among similar
+matches. **Window switcher**: `win` lists every open window, `win chrome` filters by title or program; Enter brings the
+window to the front (restoring it if minimised).
+
+**File actions**: **Tab** on a file row opens a bar under it: Show in folder (**Ctrl+Enter**, also without the bar),
+Copy path (**Ctrl+C**) and Open with... (**Ctrl+O**). Left / Right choose a button, Enter runs it, Tab or Esc closes the bar.
+
+**Shortcuts**: lines in `config.ini` add your own entries to the "Shortcuts" section. Type the name (or part of the
+label) and press Enter:
+
+    cmd.code = Visual Studio Code | C:\Apps\Code.exe     (a file, program, URI or command line; the label is optional)
+    web.gh   = GitHub search | https://github.com/search?q=%s   (type: gh rust async; %s is what follows the name)
+
+Settings saved from the Settings tab keep these lines. At most 40 are read.
+
+**Emoji**: `:fire` shows a grid; arrows move, Enter pastes into the window you came from, Ctrl+C copies. A bare `:`
+shows popular ones. The names are a small table built into the program (no network). Emoji are drawn from the
+outlines of the Windows emoji font, so they are single-coloured in the panel and full-colour where they are pasted.
+
+**Notes, tasks, reminders** (type `>` first): `> note buy milk and eggs` saves a text tile on the shelf (a `.txt` file in
+the shelf folder, so it can be dragged out and opened like any file); `> task call Anna due 17:00` adds a task (`due 17:00`,
+`due 5pm`, `due tomorrow`, `due tomorrow 9:30`; a time that has passed means tomorrow); `> remind 15m stretch` adds a
+reminder to the Timer tab's reminders (up to 3 h) and the peek shows your text when it fires.
+
+Type `>` for commands (by any word of the name: `> bin` finds Recycle Bin):
 `timer 5m` (also `90s`, `1h30m`, `1:30`; a bare number is minutes, max 3 h), `timer stop`, `stopwatch`, `settings`,
 `clear clipboard`, `pin`, `lock`, `sleep`, `sign out`, `restart` / `shut down` (these wait 10 s; `cancel shutdown` aborts),
 `task manager`, `terminal`, `wifi`, `bluetooth`, `display`, `sound`, `update`, `installed apps`, `control panel`,
@@ -172,17 +205,23 @@ code in `src/shelf.rs` and unit-tested; the COM glue is in `src/win.rs`.
   deduplicated by hash, and images over 128 MB raw are ignored. Copying a row back decompresses it on
   the worker thread.
 * **Timer costs one wake-up per second, only while it runs.** Paused or idle, it schedules nothing.
+* **Downloads and Wi-Fi cost nothing while idle.** The folder watcher and the network event sleep until Windows signals a change; the folder is rescanned every 2 s only while a partial download file exists.
+* **Tasks cost one wake-up per alert.** The next "due soon" or "due now" moment is the only deadline a task list arms; with no pending due times nothing is scheduled.
 
 ## Layout
 
 ```
 src/main.rs     message loop, vsync pacing
 src/app.rs      state machine: hover/click/pin, springs, workers, render scheduling
-src/ui.rs       all drawing (pill, compact/peek content, six pages)
+src/ui.rs       all drawing (pill, compact/peek content, seven pages)
 src/layout.rs   geometry + hit-testing (pure, unit-tested)
 src/settings.rs Settings tab as data: categories, rows, controls, what a click does to the config (pure, unit-tested)
 src/sound.rs    generated tones + your own .wav overrides, played with winmm (synthesis and WAV handling pure, unit-tested)
 src/launcher.rs  launcher: query parsing, scoring, commands, calculator, file-scan fallback, list state, hotkey (pure, unit-tested)
+src/convert.rs   unit and currency conversion, ECB rates parsing and caching rules (pure, unit-tested)
+src/usage.rs     launch counts and recency behind "Recent" and the frequency boost (pure, unit-tested)
+src/emoji.rs     emoji name table and search (pure, unit-tested)
+src/tasks.rs     task list, due times, alerts, note file names, `tasks.txt` text form (pure, unit-tested)
 src/shelf.rs    the Shelf: items, limits, expiry, tile geometry, persistence, copies (pure, unit-tested)
 src/timer.rs    countdown state machine (pure, unit-tested)
 src/power.rs    charger / low-battery event detection (pure, unit-tested)
@@ -192,7 +231,9 @@ src/win.rs      layered window, DIB present, raw input, tray, autostart, OLE fil
 src/ffi.rs      hand-written Win32 declarations (the `windows` crate is used only for WinRT)
 src/media.rs    GSMTC worker thread + cover-art decoding
 src/notify.rs   toast-notification worker thread (WinRT UserNotificationListener, best-effort)
-src/devices.rs  volume (COM callback), mic / camera (registry notifications), Bluetooth (DeviceWatcher)
+src/devices.rs  volume (COM callback), mic / camera (registry notifications), Bluetooth (DeviceWatcher),
+                downloads folder (change notification), Wi-Fi (WinRT network status event)
+src/activity.rs pure logic: download tracking and speed, Wi-Fi event dedupe and texts, mic / camera start rule
 src/clip.rs     clipboard worker: files, text, images (arboard + Win32), compression, thumbnails
 src/sys.rs      CPU / GPU / RAM / network / battery sampling (GPU and network via PDH)
 src/history.rs  clipboard history: kinds, pinning, image budget (pure, unit-tested)
@@ -225,7 +266,14 @@ Windows, so no peek there. Caps / Num Lock: raw keyboard input, registered only 
 on, and only those two keys are looked at. Mic / camera: Windows' own usage log under
 `HKCU\...\CapabilityAccessManager\ConsentStore` (the same data as the privacy icon in the taskbar),
 watched with `RegNotifyChangeKeyValue`. Bluetooth: WinRT `DeviceWatcher` on connected classic and LE
-devices (a device shown in both lists peeks once). Clicking a notification peek opens the sender
+devices (a device shown in both lists peeks once). Downloads: a kernel change notification on the
+downloads folder (`FindFirstChangeNotificationW`) wakes the app; Chrome / Edge `.crdownload`,
+Firefox `.part` and `.download`, `.partial` and `.tmp` files count once they have grown past 256 KB,
+and sizes are read from the open files because directory listings lag while a browser writes. A
+browser does not publish the total size, so the peek shows bytes so far and speed, not a percentage.
+Wi-Fi: WinRT `NetworkInformation.NetworkStatusChanged` for the default internet connection (a
+network with no internet access is not reported); latency is one short ICMP probe to `ping_host`
+after connecting. Clicking a notification peek opens the sender
 through `shell:AppsFolder\<AUMID>`; apps that are not in the Start menu cannot be opened that way.
 
 **GPU usage and network speed go through PDH** (`\GPU Engine(*)\Utilization Percentage`,

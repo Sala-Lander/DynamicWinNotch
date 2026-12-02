@@ -44,6 +44,8 @@ features = [
     # Bluetooth connect / disconnect peeks.
     "Devices_Bluetooth",
     "Devices_Enumeration",
+    # Wi-Fi connect / disconnect peeks (network status event, SSID, link speed).
+    "Networking_Connectivity",
     # Volume peek: IAudioEndpointVolumeCallback (COM, implemented with #[implement]).
     "implement",
     "Win32_Foundation",

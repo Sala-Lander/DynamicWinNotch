@@ -7,18 +7,19 @@ use crate::config::{gb, Config};
 use crate::fps::{FrameStats, State as FpsState};
 use crate::gfx::{self, pixmap_from_rgba, rgba, Canvas, Weight};
 use crate::history::{History, Kind};
-use crate::launcher::{self, Launcher, Line, Query, Section};
+use crate::launcher::{self, Action, Launcher, Line, Query, Section};
 use crate::layout::{
     game_bar_rect_w, margin_top, settings_ctl_right, Geo, Hit, Rect, Style, Tab, CLIP_LIST_OFFSET, CLIP_VISIBLE_ROWS, ROW_H,
-    TAB_COUNT, TIMER_PRESETS, VISIBLE_ROWS, WIN_W,
+    TAB_COUNT, TASK_X_W, TIMER_PRESETS, VISIBLE_ROWS, WIN_W,
 };
 use crate::media::MediaView;
 use crate::settings::{self, Ctl};
 use crate::shelf::{self, Shelf};
 use crate::sys::Stats;
+use crate::tasks::{self, DueState, Tasks};
 use crate::timer::fmt_clock;
 use crate::util::{fmt_bytes, fmt_rate, fmt_time, lerp, marquee_offset, smoothstep};
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 use tiny_skia::{Color, Pixmap};
 
 const WHITE: (u8, u8, u8) = (255, 255, 255);
@@ -41,6 +42,12 @@ pub enum PeekKind {
     Privacy(bool),
     /// A Bluetooth device connected (`true`) or disconnected.
     Bluetooth(bool),
+    /// A task is due (`true`) or about to be.
+    Task(bool),
+    /// A download is running, or (`true`) has just finished.
+    Download(bool),
+    /// Wi-Fi connected (`true`) or disconnected.
+    Wifi(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,6 +157,12 @@ pub struct Scene<'a> {
     pub shelf_scroll: f32,
     pub unix_now: u64,
     pub drag_over: bool,
+    /// The Tasks tab: the list, the text typed into its add field, whether that field has the
+    /// keyboard, and the local UTC offset in seconds (for the due-time chips).
+    pub tasks: &'a Tasks,
+    pub task_input: &'a str,
+    pub task_active: bool,
+    pub utc_offset: i64,
     /// The launcher panel while it is open or closing; `None` = the island as usual.
     pub launcher: Option<LauncherScene<'a>>,
 }
@@ -240,7 +253,7 @@ fn draw_launcher(cv: &mut Canvas, sc: &Scene, l: &LauncherScene, a: f32) {
     let tx = f.x + 26.0;
     let mut caret_x = tx;
     if st.query().is_empty() {
-        cv.text("Search apps, files, the web  \u{b7}  > for commands", tx, f.cy() + 4.0, 12.0, Weight::Regular, WHITE, 0.38 * a);
+        cv.text("Search apps, files, the web  \u{b7}  > commands  \u{b7}  : emoji", tx, f.cy() + 4.0, 12.0, Weight::Regular, WHITE, 0.38 * a);
     } else {
         let shown = cv.fit(st.query(), 13.0, Weight::Regular, f.w - 72.0);
         cv.text(&shown, tx, f.cy() + 4.5, 13.0, Weight::Regular, WHITE, 0.95 * a);
@@ -256,7 +269,9 @@ fn draw_launcher(cv: &mut Canvas, sc: &Scene, l: &LauncherScene, a: f32) {
     if st.items().is_empty() {
         let msg = match launcher::parse_query(st.query()) {
             Query::Command(_) => "No matching command",
-            Query::Search(_) => "Type to search  \u{b7}  start with > for commands",
+            Query::Windows(_) => "No matching window",
+            Query::Emoji(_) => "No matching emoji",
+            Query::Search(_) => "Type to search  \u{b7}  > commands  \u{b7}  win windows  \u{b7}  : emoji",
         };
         cv.text_centered(msg, cx, mt + launcher::HEADER_H + 17.0, 11.5, Weight::Regular, WHITE, 0.42 * a);
         return;
@@ -273,7 +288,13 @@ fn draw_launcher(cv: &mut Canvas, sc: &Scene, l: &LauncherScene, a: f32) {
                 if selected {
                     cv.fill_rrect(r, 9.0, rgba(sc.accent, 0.26 * a));
                 }
-                draw_launcher_badge(cv, it.section, &it.title, Rect::new(r.x + 10.0, r.cy() - 9.0, 18.0, 18.0), sc.accent, a);
+                // A recent entry looks like what it is: a file or an app.
+                let kind = match (it.section, &it.action) {
+                    (Section::Recent, Action::Open(_)) => Section::Files,
+                    (Section::Recent, _) => Section::Apps,
+                    (s, _) => s,
+                };
+                draw_launcher_badge(cv, kind, &it.title, Rect::new(r.x + 10.0, r.cy() - 9.0, 18.0, 18.0), sc.accent, a);
                 let tx = r.x + 38.0;
                 let verb = if selected { it.verb() } else { "" };
                 let verb_w = if verb.is_empty() { 0.0 } else { cv.text_width(verb, 10.5, Weight::Semibold) + 10.0 };
@@ -290,6 +311,40 @@ fn draw_launcher(cv: &mut Canvas, sc: &Scene, l: &LauncherScene, a: f32) {
                     let w = cv.text_width(verb, 10.5, Weight::Semibold);
                     cv.text(verb, r.right() - 10.0 - w, r.y + 16.0, 10.5, Weight::Semibold, WHITE, 0.6 * a);
                 }
+            }
+            Line::Actions(_) => {
+                for (b, (rect, (label, _))) in launcher::bar_rects(mt, vi).iter().zip(launcher::FILE_ACTIONS).enumerate() {
+                    let inner = rect.inflate(-1.5);
+                    let on = b == st.bar_button();
+                    cv.fill_rrect(inner, 7.0, if on { rgba(sc.accent, 0.55 * a) } else { white(0.10 * a) });
+                    cv.text_centered(label, inner.cx(), inner.cy() + 4.0, 10.5, Weight::Semibold, WHITE, if on { 0.98 * a } else { 0.70 * a });
+                }
+            }
+            Line::EmojiRow { first, sub } => {
+                // A row scrolled half out of view is drawn from its visible line.
+                if sub != 0 && vi != 0 {
+                    continue;
+                }
+                for col in 0..launcher::EMOJI_COLS {
+                    let Some(it) = st.items().get(first + col).filter(|it| it.section == Section::Emoji) else { break };
+                    let tile = launcher::emoji_tile_rect(mt, vi as isize - sub as isize, col);
+                    let on = first + col == st.selected_index();
+                    cv.fill_rrect(tile, 10.0, if on { rgba(sc.accent, 0.30 * a) } else { white(0.07 * a) });
+                    if on {
+                        if let Some(p) = gfx::rrect(tile.inflate(0.5), 10.5) {
+                            cv.stroke(&p, 1.0, rgba(sc.accent, 0.8 * a), false);
+                        }
+                    }
+                    cv.text_centered(&it.title, tile.cx(), tile.cy() + 8.0, 24.0, Weight::Regular, WHITE, 0.95 * a);
+                }
+            }
+            Line::Hint => {
+                let text = match st.selected() {
+                    Some(it) if it.section == Section::Emoji => format!("{}  \u{b7}  Enter paste  \u{b7}  Ctrl+C copy", it.detail),
+                    _ if st.bar_item().is_some() => "\u{2190} \u{2192} choose  \u{b7}  Enter run  \u{b7}  Tab or Esc close".to_string(),
+                    _ => "Tab actions  \u{b7}  Ctrl+Enter show in folder  \u{b7}  Ctrl+C copy path".to_string(),
+                };
+                cv.text(&text, r.x + 12.0, r.y + 17.0, 10.0, Weight::Regular, WHITE, 0.38 * a);
             }
         }
     }
@@ -314,7 +369,16 @@ fn draw_launcher_badge(cv: &mut Canvas, sec: Section, title: &str, b: Rect, acce
             cv.fill_rrect(b, 5.0, rgba(accent, 0.34 * a));
             cv.text_centered("=", b.cx(), b.cy() + 4.5, 13.0, Weight::Semibold, WHITE, 0.95 * a);
         }
-        Section::Apps => {
+        Section::Windows => {
+            let body = Rect::new(b.x + 1.0, b.y + 3.0, 16.0, 12.0);
+            cv.fill_rrect(body, 2.5, white(0.24 * a));
+            cv.fill_rrect(Rect::new(body.x, body.y, body.w, 3.5), 2.0, rgba(accent, 0.9 * a));
+        }
+        Section::Shortcuts => {
+            cv.fill_rrect(b, 5.0, rgba(accent, 0.34 * a));
+            cv.text_centered("/", b.cx(), b.cy() + 4.0, 12.0, Weight::Semibold, WHITE, 0.95 * a);
+        }
+        Section::Apps | Section::Recent => {
             cv.fill_rrect(b, 5.0, rgba(accent, 0.34 * a));
             let letter: String = title.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
             cv.text_centered(&letter, b.cx(), b.cy() + 4.0, 11.0, Weight::Semibold, WHITE, 0.95 * a);
@@ -334,6 +398,7 @@ fn draw_launcher_badge(cv: &mut Canvas, sec: Section, title: &str, b: Rect, acce
             cv.fill_rrect(Rect::new(b.x + 3.0, b.y + 2.5, 12.0, 14.5), 2.5, white(0.24 * a));
             cv.fill_rrect(Rect::new(b.x + 6.0, b.y + 0.5, 6.0, 4.0), 1.5, rgba(accent, 0.9 * a));
         }
+        Section::Emoji => {}
         Section::Commands => {
             cv.fill_rrect(b, 5.0, white(0.16 * a));
             cv.text_centered(">", b.cx(), b.cy() + 4.0, 12.0, Weight::Semibold, accent, 0.95 * a);
@@ -483,6 +548,30 @@ fn draw_peek(cv: &mut Canvas, sc: &Scene, pk: &PeekInfo, a: f32, reserved: f32) 
             let col = if connected { rgba(sc.accent, a) } else { white(0.5 * a) };
             draw_bt_rune(cv, cell.cx(), cy, col);
         }
+        PeekKind::Download(done) => {
+            cv.fill_rrect(cell, 8.0, white(0.10 * a));
+            if done {
+                if let Some(ring) = gfx::circle(cell.cx(), cy, 8.5) {
+                    cv.stroke(&ring, 1.8, rgba(sc.accent, a), false);
+                }
+                draw_check(cv, cell.cx(), cy, 0.9, rgba(sc.accent, a));
+            } else {
+                draw_download(cv, cell.cx(), cy, rgba(sc.accent, a));
+            }
+        }
+        PeekKind::Wifi(connected) => {
+            cv.fill_rrect(cell, 8.0, white(0.10 * a));
+            let col = if connected { rgba(sc.accent, a) } else { white(0.5 * a) };
+            draw_wifi(cv, cell.cx(), cy, connected, col);
+        }
+        PeekKind::Task(due) => {
+            cv.fill_rrect(cell, 8.0, white(0.10 * a));
+            let col = if due { TASK_RED } else { sc.accent };
+            if let Some(ring) = gfx::circle(cell.cx(), cy, 8.5) {
+                cv.stroke(&ring, 1.8, rgba(col, a), false);
+            }
+            draw_check(cv, cell.cx(), cy, 0.9, rgba(col, a));
+        }
     }
     x += 40.0;
     let right_pad = match pk.kind {
@@ -543,6 +632,8 @@ fn draw_power_icon(cv: &mut Canvas, cx: f32, cy: f32, icon: PowerIcon, level: f3
 }
 
 /// A small notification bell: body + clapper, for the notification peek.
+const TASK_RED: (u8, u8, u8) = (255, 69, 58);
+const TASK_ORANGE: (u8, u8, u8) = (255, 159, 10);
 const CAM_GREEN: (u8, u8, u8) = (48, 209, 88);
 const MIC_ORANGE: (u8, u8, u8) = (255, 159, 10);
 const VOL_BAR_W: f32 = 72.0;
@@ -598,6 +689,42 @@ fn draw_bt_rune(cv: &mut Canvas, cx: f32, cy: f32, col: Color) {
     pb.line_to(cx - 4.5, cy + 4.0);
     if let Some(path) = pb.finish() {
         cv.stroke(&path, 1.6, col, true);
+    }
+}
+
+/// Arrow into a tray.
+fn draw_download(cv: &mut Canvas, cx: f32, cy: f32, col: Color) {
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(cx, cy - 7.5);
+    pb.line_to(cx, cy + 3.0);
+    pb.move_to(cx - 4.5, cy - 1.5);
+    pb.line_to(cx, cy + 3.0);
+    pb.line_to(cx + 4.5, cy - 1.5);
+    pb.move_to(cx - 7.0, cy + 7.5);
+    pb.line_to(cx + 7.0, cy + 7.5);
+    if let Some(path) = pb.finish() {
+        cv.stroke(&path, 1.8, col, true);
+    }
+}
+
+/// Three signal arcs over a dot; struck through when disconnected.
+fn draw_wifi(cv: &mut Canvas, cx: f32, cy: f32, connected: bool, col: Color) {
+    let base = cy + 6.0;
+    for r in [4.5, 8.0, 11.5] {
+        if let Some(p) = gfx::arc_path(cx, base, r, -3.0 * FRAC_PI_4, FRAC_PI_2) {
+            cv.stroke(&p, 1.7, col, true);
+        }
+    }
+    if let Some(dot) = gfx::circle(cx, base, 1.5) {
+        cv.fill(&dot, col);
+    }
+    if !connected {
+        let mut pb = tiny_skia::PathBuilder::new();
+        pb.move_to(cx - 8.0, cy - 7.0);
+        pb.line_to(cx + 8.0, cy + 9.0);
+        if let Some(path) = pb.finish() {
+            cv.stroke(&path, 1.7, col, true);
+        }
     }
 }
 
@@ -818,14 +945,19 @@ fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
         cv.text(label, g.clear.x + 4.0, g.clear.y + 16.0, 11.5, Weight::Semibold, sc.accent, al * timer_vis * a);
     }
     // Shelf: "Clear" empties the shelf.
-    let shelf_vis = 1.0 - (sc.tab_pos - 4.0).abs().min(1.0);
+    let tasks_vis = 1.0 - (sc.tab_pos - 4.0).abs().min(1.0);
+    if tasks_vis > 0.01 && sc.tasks.done_count() > 0 {
+        let al = if sc.hover == Hit::Clear { 0.9 } else { 0.5 };
+        cv.text("Clear done", g.clear.x + 4.0, g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, al * tasks_vis * a);
+    }
+    let shelf_vis = 1.0 - (sc.tab_pos - 5.0).abs().min(1.0);
     if shelf_vis > 0.01 && !sc.shelf.is_empty() {
         let al = if sc.hover == Hit::Clear { 0.9 } else { 0.5 };
         cv.text("Clear", g.clear.x + 4.0, g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, al * shelf_vis * a);
     }
     // Settings: "Back" inside a category (it flashes in the accent colour after a change, which
     // replaces the old "Saved" note), the "Saved" note on the home page.
-    let set_vis = 1.0 - (sc.tab_pos - 5.0).abs().min(1.0);
+    let set_vis = 1.0 - (sc.tab_pos - 6.0).abs().min(1.0);
     if set_vis > 0.01 {
         if sc.scat.is_some() {
             let hov = sc.hover == Hit::Back;
@@ -853,7 +985,8 @@ fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
             1 => page_clip(cv, sc, ox, pa),
             2 => page_system(cv, sc, ox, pa),
             3 => page_timer(cv, sc, ox, pa),
-            4 => page_shelf(cv, sc, ox, pa),
+            4 => page_tasks(cv, sc, ox, pa),
+            5 => page_shelf(cv, sc, ox, pa),
             _ => page_settings(cv, sc, ox, pa),
         }
     }
@@ -1127,6 +1260,106 @@ fn scroll_thumb(cv: &mut Canvas, c: Rect, total: usize, visible: usize, scroll: 
         let ty = c.y + (c.h - th) * (scroll / max_scroll).clamp(0.0, 1.0);
         cv.fill_rrect(Rect::new(c.right() + 6.0 + ox, ty, 3.0, th), 1.5, white(0.22 * a));
     }
+}
+
+// -------------------------------------------------------------------- tasks
+/// A check mark centred on (cx, cy); `k` scales it (1.0 is about 10 px wide).
+fn draw_check(cv: &mut Canvas, cx: f32, cy: f32, k: f32, color: Color) {
+    let pts = [(-5.0, 0.5), (-3.4, -1.1), (-1.3, 1.0), (3.6, -4.2), (5.2, -2.6), (-1.3, 4.2)];
+    let pts: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| (cx + x * k, cy + y * k)).collect();
+    tri(cv, &pts, color);
+}
+
+/// The Tasks tab: an add field, then the list. A circle ticks a task, the chip on the right shows
+/// when it is due, and the cross (shown while hovering) removes it.
+fn page_tasks(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
+    let c = sc.geo.content;
+    let r = Rect::new(sc.geo.search.x + ox, sc.geo.search.y, sc.geo.search.w, sc.geo.search.h);
+    let focused = sc.task_active;
+    cv.fill_rrect(r, 10.0, white((if focused { 0.14 } else { 0.08 }) * a));
+    if focused {
+        if let Some(p) = gfx::rrect(r.inflate(0.5), 10.5) {
+            cv.stroke(&p, 1.0, rgba(sc.accent, 0.8 * a), false);
+        }
+    }
+    cv.text_centered("+", r.x + 15.0, r.cy() + 5.0, 16.0, Weight::Regular, WHITE, 0.55 * a);
+    let tx = r.x + 28.0;
+    if sc.task_input.is_empty() {
+        cv.text("Add a task  \u{b7}  due 17:00 or due tomorrow", tx, r.cy() + 4.0, 12.0, Weight::Regular, WHITE, 0.35 * a);
+    } else {
+        let shown = cv.fit(sc.task_input, 12.5, Weight::Regular, r.w - 76.0);
+        cv.text(&shown, tx, r.cy() + 4.0, 12.5, Weight::Regular, WHITE, 0.9 * a);
+        if focused && (sc.now * 2.0).fract() < 0.5 {
+            let cx = tx + cv.text_width(&shown, 12.5, Weight::Regular) + 1.5;
+            cv.fill_rrect(Rect::new(cx, r.cy() - 7.0, 1.3, 14.0), 0.6, white(0.8 * a));
+        }
+        cv.text_centered("Enter", r.right() - 24.0, r.cy() + 3.5, 9.5, Weight::Semibold, WHITE, 0.35 * a);
+    }
+
+    let list = sc.tasks.items();
+    if list.is_empty() {
+        let cx = c.cx() + ox;
+        let cy = c.y + CLIP_LIST_OFFSET + 28.0;
+        cv.text_centered("Nothing to do", cx, cy, 13.0, Weight::Semibold, WHITE, 0.7 * a);
+        cv.text_centered("Type above, or use > task in the launcher", cx, cy + 18.0, 11.0, Weight::Regular, WHITE, 0.4 * a);
+        return;
+    }
+
+    let list_y = c.y + CLIP_LIST_OFFSET;
+    cv.clip_rect(Rect::new(c.x - 8.0, list_y, c.w + 16.0, c.h - CLIP_LIST_OFFSET));
+    let first = sc.scroll.floor().max(0.0) as usize;
+    let last = (first + CLIP_VISIBLE_ROWS + 1).min(list.len());
+    for pos in first..last {
+        let t = &list[pos];
+        let y = list_y + (pos as f32 - sc.scroll) * ROW_H;
+        let row = Rect::new(c.x + ox, y + 2.0, c.w, ROW_H - 4.0);
+        let hov = matches!(sc.hover, Hit::TaskRow(j) | Hit::TaskX(j) if j == pos);
+        if hov {
+            cv.fill_rrect(row, 9.0, white(0.08 * a));
+        }
+        // The tick circle.
+        let (bx, by) = (row.x + 20.0, row.cy());
+        if t.done {
+            cv.fill_circle(bx, by, 7.5, rgba(sc.accent, 0.95 * a));
+            draw_check(cv, bx, by, 0.7, rgba((0, 0, 0), 0.9 * a));
+        } else if let Some(ring) = gfx::circle(bx, by, 7.0) {
+            cv.stroke(&ring, 1.5, white((if hov { 0.7 } else { 0.4 }) * a), false);
+        }
+
+        // The due chip, right-aligned before the remove button.
+        let right = row.right() - TASK_X_W - 2.0;
+        let mut chip_w = 0.0;
+        if let (Some(due), false) = (t.due, t.done) {
+            let (label, state) = tasks::due_label(due, sc.unix_now, sc.utc_offset);
+            let col = match state {
+                DueState::Overdue => TASK_RED,
+                DueState::Soon => TASK_ORANGE,
+                DueState::Later => WHITE,
+            };
+            let al = if state == DueState::Later { 0.5 } else { 0.95 };
+            chip_w = cv.text_width(&label, 10.5, Weight::Semibold);
+            cv.text(&label, right - chip_w, row.y + 16.0, 10.5, Weight::Semibold, col, al * a);
+        }
+
+        let tx = row.x + 38.0;
+        let avail = right - tx - chip_w - 10.0;
+        let text = cv.fit(&t.text, 12.5, Weight::Regular, avail);
+        let alpha = if t.done { 0.38 } else { 0.9 };
+        cv.text(&text, tx, row.y + 16.5, 12.5, Weight::Regular, WHITE, alpha * a);
+        if t.done {
+            let w = cv.text_width(&text, 12.5, Weight::Regular);
+            cv.fill_rrect(Rect::new(tx, row.y + 12.0, w, 1.2), 0.6, white(0.38 * a));
+        }
+
+        if hov {
+            let xr = Rect::new(row.right() - TASK_X_W, row.y, TASK_X_W, row.h);
+            let col = if matches!(sc.hover, Hit::TaskX(_)) { 0.9 } else { 0.4 };
+            cv.text_centered("\u{d7}", xr.cx(), xr.cy() + 5.0, 15.0, Weight::Regular, WHITE, col * a);
+        }
+    }
+    cv.unclip_rect();
+
+    scroll_thumb(cv, Rect::new(c.x, list_y, c.w, c.h - CLIP_LIST_OFFSET), list.len(), CLIP_VISIBLE_ROWS, sc.scroll, ox, a);
 }
 
 // ------------------------------------------------------------------- system
@@ -1460,14 +1693,14 @@ fn settings_grid(cv: &mut Canvas, sc: &Scene, page: &settings::Page, ox: f32, a:
         let on = settings::toggle_on(id, &view);
         let hov = matches!(sc.hover, Hit::Set(j, _) if j == i);
         if on {
-            cv.fill_rrect(r, 11.0, rgba(sc.accent, (if hov { 0.30 } else { 0.20 }) * a));
+            cv.fill_rrect(r, 9.0, rgba(sc.accent, (if hov { 0.30 } else { 0.20 }) * a));
         } else {
-            cv.fill_rrect(r, 11.0, white((if hov { 0.12 } else { 0.07 }) * a));
+            cv.fill_rrect(r, 9.0, white((if hov { 0.12 } else { 0.07 }) * a));
         }
-        cv.text(settings::grid_label(id), r.x + 9.0, r.y + 21.0, 11.5, Weight::Regular, WHITE, (if on { 1.0 } else { 0.6 }) * a);
+        cv.text(settings::grid_label(id), r.x + 9.0, r.cy() + 4.0, 11.5, Weight::Regular, WHITE, (if on { 1.0 } else { 0.6 }) * a);
         let (dx, dy) = (r.right() - 14.0, r.cy());
         if on {
-            cv.fill_circle(dx, dy, 6.5, rgba(sc.accent, 0.22 * a));
+            cv.fill_circle(dx, dy, 6.0, rgba(sc.accent, 0.22 * a));
             cv.fill_circle(dx, dy, 3.5, rgba(sc.accent, a));
         } else {
             cv.fill_circle(dx, dy, 3.5, white(0.22 * a));

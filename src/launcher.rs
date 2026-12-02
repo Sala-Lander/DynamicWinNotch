@@ -4,12 +4,17 @@
 //! so it is unit-tested on any platform:
 //!   * parsing: the query (`>` = command mode), durations (`5m`, `1h30m`), the hotkey string;
 //!   * filtering / ranking: Start Menu apps, Windows-Search file hits, clipboard rows;
-//!   * grouping: Apps -> Files -> Google -> Clipboard (empty sections vanish) or Commands;
+//!   * grouping: Apps -> Files -> Google -> Clipboard (empty sections vanish), Commands after `>`,
+//!     open windows after `win`; an empty query lists open windows and recent apps / files;
 //!   * the list state: selection, scrolling, hit-testing of the panel geometry;
 //!   * the SQL sent to the Windows Search index and the Google URL.
 //! The Win32 side (hotkey, focus, index query, paste) lives in `win.rs` / `app.rs`.
 
+use crate::convert::{self, Conversion, RateStatus, RatesReply};
+use crate::emoji;
+use crate::tasks::{self, Due};
 use crate::layout::{Rect, WIN_W};
+use crate::usage::{self, Kind as UseKind, Usage};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -28,10 +33,25 @@ pub const PAD_B: f32 = 10.0;
 /// top margin, the spring's overshoot and the soft shadow all fit.
 pub const WIN_H_OPEN: f32 = 344.0;
 
-/// Section caps. Files are capped at 8 by the spec; the others keep the panel compact.
+/// Section caps: files get the most room, the rest keep the panel compact.
 pub const MAX_APPS: usize = 5;
 pub const MAX_FILES: usize = 8;
 pub const MAX_CLIPS: usize = 5;
+/// Empty query: how many open windows and recent apps / files are listed.
+pub const MAX_IDLE_WINDOWS: usize = 4;
+pub const MAX_RECENT: usize = 4;
+/// Shortcuts from config.ini shown for one query.
+pub const MAX_SHORTCUTS: usize = 5;
+/// Shortcuts read from config.ini; further ones are ignored.
+pub const MAX_USER_SHORTCUTS: usize = 40;
+/// `:name` search: emoji shown, tiles per row, and how many lines a tile row is tall.
+pub const MAX_EMOJI: usize = 12;
+pub const EMOJI_COLS: usize = 6;
+pub const EMOJI_ROW_LINES: usize = 2;
+/// `win <text>`: how many matching windows are listed.
+pub const MAX_WINDOW_HITS: usize = 8;
+/// How many recent files the app checks for existence when the launcher opens.
+pub const RECENT_FILE_FETCH: usize = 12;
 /// How many index hits are fetched before ranking trims them to `MAX_FILES`.
 pub const FILE_FETCH: usize = 24;
 /// Shortest query that is sent to the file index.
@@ -74,22 +94,30 @@ pub fn visible_line_at(margin_top: f32, x: f32, y: f32) -> Option<usize> {
 pub enum Section {
     /// An inline calculation.
     Calc,
+    Shortcuts,
+    Recent,
+    Windows,
     Apps,
     Files,
     Web,
     Clipboard,
     Commands,
+    Emoji,
 }
 
 impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Section::Calc => "Calculator",
+            Section::Shortcuts => "Shortcuts",
+            Section::Recent => "Recent",
+            Section::Windows => "Open windows",
             Section::Apps => "Apps",
             Section::Files => "Files",
             Section::Web => "Web",
             Section::Clipboard => "Clipboard",
             Section::Commands => "Commands",
+            Section::Emoji => "Emoji",
         }
     }
 }
@@ -116,6 +144,12 @@ pub enum Command {
     OpenConfig,
     OpenSounds,
     Quit,
+    /// Save this text as a note tile on the shelf.
+    Note(String),
+    /// Add a task to the Tasks tab.
+    Task { text: String, due: Due },
+    /// Fire a reminder with this text after `secs` seconds.
+    Remind { secs: u64, text: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +192,16 @@ pub enum Action {
     Paste(usize),
     /// Put this text on the clipboard (a calculation's result).
     Copy(String),
+    /// Bring the top-level window with this handle to the front.
+    Focus(isize),
+    /// A `cmd.<name>` shortcut: a file, a program or a command line.
+    Shell(String),
+    /// Show this file in Explorer, selected.
+    Reveal(String),
+    /// Ask Windows which program should open this file.
+    OpenWith(String),
+    /// Type this text into the app that was in front (an emoji).
+    PasteText(String),
     Run(Command),
     /// A hint row that cannot be run.
     Nothing,
@@ -180,12 +224,13 @@ impl Item {
     /// What Enter does, shown at the right edge of the selected row.
     pub fn verb(&self) -> &'static str {
         match self.action {
-            Action::Launch(_) => "Launch",
-            Action::Open(_) => "Open",
-            Action::Web(_) => "Search",
-            Action::Paste(_) => "Paste",
+            Action::Launch(_) | Action::Open(_) | Action::Web(_) => "Open",
+            Action::Paste(_) | Action::PasteText(_) => "Paste",
             Action::Copy(_) => "Copy",
-            Action::Run(_) => "Run",
+            Action::Focus(_) => "Switch",
+            Action::Shell(_) | Action::Run(_) => "Run",
+            Action::Reveal(_) => "Show",
+            Action::OpenWith(_) => "Open with",
             Action::Nothing => "",
         }
     }
@@ -200,6 +245,13 @@ pub enum Line {
     Header(Section),
     /// Index into the item list.
     Item(usize),
+    /// The action bar under file row `n`.
+    Actions(usize),
+    /// One of the `EMOJI_ROW_LINES` lines of a tile row; `first` is the row's first item and
+    /// `sub` counts the line within the row (the tiles are drawn on line 0).
+    EmojiRow { first: usize, sub: usize },
+    /// The line under file rows and emoji tiles: key hints, or the selected emoji's name.
+    Hint,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,6 +268,19 @@ pub struct Shared {
     pub apps: Option<Vec<AppEntry>>,
     /// Index hits for request number `.0`.
     pub files: Option<(u64, Vec<String>)>,
+    /// The outcome of an exchange-rate download.
+    pub rates: Option<RatesReply>,
+    /// Recently used files, split into those that still exist and those that are gone.
+    pub recent: Option<(Vec<String>, Vec<String>)>,
+}
+
+/// A top-level window the switcher can bring to the front.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowEntry {
+    pub hwnd: isize,
+    pub title: String,
+    /// The owning program's display name ("Chrome").
+    pub app: String,
 }
 
 /// Everything the item builder may draw from. `clips` are the clipboard entries that already match
@@ -224,6 +289,21 @@ pub struct Sources<'a> {
     pub apps: &'a [AppEntry],
     pub files: &'a [String],
     pub clips: &'a [(usize, String)],
+    /// Open windows, front to back.
+    pub windows: &'a [WindowEntry],
+    /// The window that had the keyboard before the launcher opened (0 = none); it is not offered
+    /// in the idle list, where switching to it would do nothing.
+    pub active: isize,
+    pub usage: &'a Usage,
+    /// Recently opened files that still exist, newest first.
+    pub recent_files: &'a [String],
+    /// Unix seconds, for the usage decay.
+    pub now: u64,
+    pub rates: RateStatus<'a>,
+    /// Shortcuts from config.ini.
+    pub shortcuts: &'a [Shortcut],
+    /// Currency for the second conversion row ("gbp"); empty = none.
+    pub also: &'a str,
 }
 
 // ---------------------------------------------------------------- queries
@@ -233,14 +313,26 @@ pub enum Query<'a> {
     Search(&'a str),
     /// Text after a leading `>` (trimmed; may be empty).
     Command(&'a str),
+    /// Text after a leading `win` word (trimmed; may be empty): the window switcher.
+    Windows(&'a str),
+    /// Text after a leading `:` (trimmed; may be empty): the emoji search.
+    Emoji(&'a str),
 }
 
 pub fn parse_query(q: &str) -> Query<'_> {
     let t = q.trim_start();
-    match t.strip_prefix('>') {
-        Some(rest) => Query::Command(rest.trim()),
-        None => Query::Search(t.trim_end()),
+    if let Some(rest) = t.strip_prefix('>') {
+        return Query::Command(rest.trim());
     }
+    if let Some(rest) = t.strip_prefix(':') {
+        return Query::Emoji(rest.trim());
+    }
+    let t = t.trim_end();
+    let (head, rest) = t.split_once(char::is_whitespace).map_or((t, ""), |(h, r)| (h, r.trim()));
+    if head.eq_ignore_ascii_case("win") {
+        return Query::Windows(rest);
+    }
+    Query::Search(t)
 }
 
 fn words(s: &str) -> impl Iterator<Item = &str> {
@@ -294,8 +386,15 @@ pub fn match_score(name: &str, query: &str) -> Option<u32> {
 }
 
 /// Best matches first; ties go to the shorter name, then alphabetical.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn filter_apps<'a>(apps: &'a [AppEntry], query: &str, limit: usize) -> Vec<&'a AppEntry> {
-    let mut hits: Vec<(u32, &AppEntry)> = apps.iter().filter_map(|a| match_score(&a.name, query).map(|s| (s, a))).collect();
+    rank_apps(apps, query, limit, |_| 0)
+}
+
+/// `filter_apps` with a bonus per app (how often it was launched), added to the match score.
+pub fn rank_apps<'a>(apps: &'a [AppEntry], query: &str, limit: usize, boost: impl Fn(&AppEntry) -> u32) -> Vec<&'a AppEntry> {
+    let mut hits: Vec<(u32, &AppEntry)> =
+        apps.iter().filter_map(|a| match_score(&a.name, query).map(|s| (s + boost(a), a))).collect();
     hits.sort_by(|(sa, a), (sb, b)| {
         sb.cmp(sa)
             .then_with(|| a.name.chars().count().cmp(&b.name.chars().count()))
@@ -345,6 +444,30 @@ pub fn rank_files<'a>(files: &'a [String], query: &str, limit: usize) -> Vec<&'a
     out
 }
 
+/// Windows whose title or program name matches every word of `query`, best match first; equal
+/// scores keep the front-to-back order. An empty query lists every window.
+pub fn filter_windows<'a>(windows: &'a [WindowEntry], query: &str) -> Vec<&'a WindowEntry> {
+    let toks: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let mut hits: Vec<(u32, usize, &WindowEntry)> = Vec::new();
+    for (i, w) in windows.iter().enumerate() {
+        let (title, app) = (w.title.to_lowercase(), w.app.to_lowercase());
+        let mut total = 0;
+        let all = toks.iter().all(|t| match token_score(&title, t).max(token_score(&app, t)) {
+            Some(s) => {
+                total += s;
+                true
+            }
+            None => false,
+        });
+        if all {
+            hits.push((total, i, w));
+        }
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    hits.into_iter().map(|h| h.2).collect()
+}
+
+/// The recently launched apps that are still installed, newest first.
 // --------------------------------------------------------------- web / SQL
 /// Percent-encode for a URL query: spaces become `+`, everything but `A-Za-z0-9-._~` is `%XX`.
 pub fn url_encode(s: &str) -> String {
@@ -416,8 +539,7 @@ pub fn drop_appdata(files: Vec<String>) -> Vec<String> {
 // ------------------------------------------------------------- start menu
 /// Names that are shortcuts to remove something, not to start it.
 fn skip_app(name: &str) -> bool {
-    let l = name.to_lowercase();
-    l.contains("uninstall") || l.contains("deinstall") || l.contains("verwijder")
+    name.to_lowercase().contains("uninstall")
 }
 
 fn collect_shortcuts(dir: &Path, depth: usize, out: &mut Vec<AppEntry>) {
@@ -497,9 +619,9 @@ pub fn parse_duration(s: &str) -> Option<u64> {
             rest = &rest[num_end..];
             let unit_end = rest.find(|c: char| c.is_ascii_digit() || c == '.').unwrap_or(rest.len());
             let mult = match &rest[..unit_end] {
-                "" | "m" | "min" | "mins" | "minute" | "minutes" | "minuut" | "minuten" => 60.0,
-                "h" | "u" | "uur" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
-                "s" | "sec" | "secs" | "second" | "seconds" | "seconde" | "seconden" => 1.0,
+                "" | "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
+                "h" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
+                "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
                 _ => return None,
             };
             rest = &rest[unit_end..];
@@ -530,8 +652,8 @@ fn normalize(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-/// One entry of the command list: what it is called, what else you may type for it (English and
-/// Dutch), a one-line explanation, and what it does.
+/// One entry of the command list: what it is called, what else you may type for it, a one-line
+/// explanation, and what it does.
 struct Cmd {
     title: &'static str,
     keys: &'static [&'static str],
@@ -548,35 +670,35 @@ use SysCmd as S;
 
 /// Listed (for an empty `>`) in this order.
 const COMMANDS: &[Cmd] = &[
-    cmd("Open settings", &["settings", "instellingen", "opties"], "instellingen", C::Settings),
-    cmd("Clear clipboard", &["clear clipboard", "clipboard clear", "klembord wissen", "wis klembord", "klembord leegmaken"], "klembord wissen \u{b7} history and clipboard", C::ClearClipboard),
-    cmd("Start stopwatch", &["stopwatch", "chrono", "stopwatch start"], "counts up from zero", C::Stopwatch),
-    cmd("Stop timer", &["stop timer", "timer stop", "reset timer", "timer stoppen"], "stops and resets the countdown and stopwatch", C::StopTimer),
-    cmd("Pin island open", &["pin", "pin island", "vastzetten", "vastpinnen"], "toggle, like the pin hotkey", C::Pin),
-    cmd("Lock screen", &["lock", "lock screen", "vergrendel", "vergrendelen"], "Win+L", C::System(S::Lock)),
-    cmd("Sleep", &["sleep", "slaapstand", "slapen", "standby"], "suspend the PC", C::System(S::Sleep)),
-    cmd("Sign out", &["sign out", "log out", "logout", "afmelden", "uitloggen"], "end this session", C::System(S::SignOut)),
-    cmd("Restart", &["restart", "reboot", "herstart", "opnieuw opstarten"], "in 10 s \u{b7} undo with > cancel shutdown", C::System(S::Restart)),
-    cmd("Shut down", &["shutdown", "shut down", "afsluiten", "uitzetten"], "in 10 s \u{b7} undo with > cancel shutdown", C::System(S::Shutdown)),
-    cmd("Cancel shutdown", &["cancel shutdown", "cancel restart", "abort", "annuleer afsluiten"], "abort a pending restart / shut down", C::System(S::Cancel)),
-    cmd("Task Manager", &["task manager", "taskmgr", "taakbeheer"], "", C::Shell("taskmgr")),
+    cmd("Open settings", &["settings", "options", "preferences"], "the Settings tab", C::Settings),
+    cmd("Clear clipboard", &["clear clipboard", "clipboard clear", "wipe clipboard"], "history and clipboard", C::ClearClipboard),
+    cmd("Start stopwatch", &["stopwatch", "stopwatch start", "start stopwatch"], "counts up from zero", C::Stopwatch),
+    cmd("Stop timer", &["stop timer", "timer stop", "reset timer", "cancel timer"], "stops and resets the countdown and stopwatch", C::StopTimer),
+    cmd("Pin island open", &["pin", "pin island", "pin open"], "toggle, like the pin hotkey", C::Pin),
+    cmd("Lock screen", &["lock", "lock screen"], "Win+L", C::System(S::Lock)),
+    cmd("Sleep", &["sleep", "standby", "suspend"], "suspend the PC", C::System(S::Sleep)),
+    cmd("Sign out", &["sign out", "log out", "logout"], "end this session", C::System(S::SignOut)),
+    cmd("Restart", &["restart", "reboot"], "in 10 s \u{b7} undo with > cancel shutdown", C::System(S::Restart)),
+    cmd("Shut down", &["shutdown", "shut down", "power off"], "in 10 s \u{b7} undo with > cancel shutdown", C::System(S::Shutdown)),
+    cmd("Cancel shutdown", &["cancel shutdown", "cancel restart", "abort"], "abort a pending restart / shut down", C::System(S::Cancel)),
+    cmd("Task Manager", &["task manager", "taskmgr"], "", C::Shell("taskmgr")),
     cmd("Terminal", &["terminal", "powershell", "console", "cmd"], "PowerShell", C::Shell("powershell")),
-    cmd("Calculator app", &["calculator", "calc", "rekenmachine"], "", C::Shell("calc")),
-    cmd("Wi-Fi settings", &["wifi", "wi-fi", "wlan", "network", "netwerk"], "", C::Shell("ms-settings:network-wifi")),
+    cmd("Calculator app", &["calculator", "calc"], "", C::Shell("calc")),
+    cmd("Wi-Fi settings", &["wifi", "wi-fi", "wlan", "network"], "", C::Shell("ms-settings:network-wifi")),
     cmd("Bluetooth settings", &["bluetooth"], "", C::Shell("ms-settings:bluetooth")),
-    cmd("Display settings", &["display", "scherm", "brightness", "helderheid"], "", C::Shell("ms-settings:display")),
-    cmd("Sound settings", &["sound", "geluid", "volume"], "", C::Shell("ms-settings:sound")),
+    cmd("Display settings", &["display", "screen", "brightness"], "", C::Shell("ms-settings:display")),
+    cmd("Sound settings", &["sound", "audio", "volume"], "", C::Shell("ms-settings:sound")),
     cmd("Windows Update", &["update", "windows update"], "", C::Shell("ms-settings:windowsupdate")),
-    cmd("Installed apps", &["installed apps", "apps", "programmas", "uninstall"], "add / remove programs", C::Shell("ms-settings:appsfeatures")),
-    cmd("Control Panel", &["control panel", "configuratiescherm"], "", C::Shell("control")),
-    cmd("Downloads folder", &["downloads", "downloadmap"], "", C::Shell("shell:Downloads")),
-    cmd("Documents folder", &["documents", "documenten"], "", C::Shell("shell:Personal")),
-    cmd("Desktop folder", &["desktop", "bureaublad"], "", C::Shell("shell:Desktop")),
-    cmd("Recycle Bin", &["recycle bin", "trash", "prullenbak"], "", C::Shell("shell:RecycleBinFolder")),
-    cmd("Startup folder", &["startup folder", "startup", "opstartmap"], "programs that start with Windows", C::Shell("shell:Startup")),
-    cmd("Reload config", &["reload config", "herlaad config"], "re-read config.ini", C::ReloadConfig),
-    cmd("Open config file", &["config", "open config", "configuratie"], "config.ini in your editor", C::OpenConfig),
-    cmd("Open sounds folder", &["sounds folder", "geluiden"], "drop your own .wav files here", C::OpenSounds),
+    cmd("Installed apps", &["installed apps", "apps", "programs", "uninstall"], "add / remove programs", C::Shell("ms-settings:appsfeatures")),
+    cmd("Control Panel", &["control panel"], "", C::Shell("control")),
+    cmd("Downloads folder", &["downloads"], "", C::Shell("shell:Downloads")),
+    cmd("Documents folder", &["documents"], "", C::Shell("shell:Personal")),
+    cmd("Desktop folder", &["desktop"], "", C::Shell("shell:Desktop")),
+    cmd("Recycle Bin", &["recycle bin", "trash"], "", C::Shell("shell:RecycleBinFolder")),
+    cmd("Startup folder", &["startup folder", "startup"], "programs that start with Windows", C::Shell("shell:Startup")),
+    cmd("Reload config", &["reload config"], "re-read config.ini", C::ReloadConfig),
+    cmd("Open config file", &["config", "open config"], "config.ini in your editor", C::OpenConfig),
+    cmd("Open sounds folder", &["sounds folder", "sounds"], "drop your own .wav files here", C::OpenSounds),
     cmd("Quit Notch Island", &["quit", "exit", "quit notch"], "close the app", C::Quit),
 ];
 
@@ -585,13 +707,14 @@ fn cmd_matches(c: &Cmd, norm: &str) -> bool {
 }
 
 fn is_stop_word(a: &str) -> bool {
-    matches!(a, "stop" | "cancel" | "reset" | "off" | "stoppen" | "annuleer" | "uit")
+    matches!(a, "stop" | "cancel" | "reset" | "off")
 }
 
 /// The command rows for the text after `>`. Empty text lists every command.
 pub fn commands(rest: &str) -> Vec<Item> {
     let norm = normalize(rest);
     let mut out = Vec::new();
+    let quick = quick_items(rest);
 
     // timer: "timer", "tim", "timer 5m", "timer 1h 30m", "timer stop"
     let (first, args) = match norm.split_once(' ') {
@@ -621,7 +744,83 @@ pub fn commands(rest: &str) -> Vec<Item> {
             out.push(Item::new(Section::Commands, c.title, c.detail, Action::Run(c.cmd.clone())));
         }
     }
-    out
+    // "task manager" is also a command: when the table matches, it keeps the first row.
+    let table_first = !out.is_empty() && norm.starts_with("task ");
+    if table_first {
+        out.extend(quick);
+        out
+    } else {
+        let mut all = quick;
+        all.extend(out);
+        all
+    }
+}
+
+/// Longest note text taken from the command line, in characters.
+const MAX_NOTE_CHARS: usize = 2000;
+
+/// The `note`, `task` and `remind` commands. They need the text as typed (capitals and all), so
+/// they read the raw command line. The bare words, and any prefix of two letters or more, show
+/// how to use them.
+fn quick_items(rest: &str) -> Vec<Item> {
+    let raw = rest.trim();
+    let (word, args) = raw.split_once(char::is_whitespace).map_or((raw, ""), |(w, a)| (w, a.trim()));
+    let word = word.to_lowercase();
+    let hint = |title: &str, detail: &str| vec![Item::new(Section::Commands, title, detail, Action::Nothing)];
+    let shorten = |t: &str, n: usize| -> String {
+        if t.chars().count() > n {
+            format!("{}\u{2026}", t.chars().take(n - 1).collect::<String>())
+        } else {
+            t.to_string()
+        }
+    };
+    match word.as_str() {
+        "note" if args.is_empty() => hint("Note", "note <text> saves a text tile on the shelf"),
+        "note" => {
+            let text: String = args.chars().take(MAX_NOTE_CHARS).collect();
+            vec![Item::new(Section::Commands, format!("Save note \u{b7} {}", shorten(&text, 44)), "text tile on the shelf", Action::Run(Command::Note(text)))]
+        }
+        "task" if args.is_empty() => hint("Task", "task <text> [due 17:00 | due tomorrow]"),
+        "task" => {
+            let (text, due) = tasks::parse_task(args);
+            if text.is_empty() {
+                return hint("Task", "type what to do, then due 17:00 or due tomorrow");
+            }
+            let detail = tasks::describe_due(due);
+            vec![Item::new(Section::Commands, format!("Add task \u{b7} {}", shorten(&text, 44)), detail, Action::Run(Command::Task { text, due }))]
+        }
+        "remind" if args.is_empty() => hint("Remind", "remind 15m <text>"),
+        "remind" => {
+            let (first, text) = args.split_once(char::is_whitespace).map_or((args, ""), |(f, t)| (f, t.trim()));
+            match parse_duration(first) {
+                Some(secs) => {
+                    let text = tasks::clip_text(text);
+                    let shown = if text.is_empty() { "Reminder".to_string() } else { shorten(&text, 36) };
+                    vec![Item::new(
+                        Section::Commands,
+                        format!("Remind in {} \u{b7} {shown}", fmt_duration(secs)),
+                        "uses the reminders of the Timer tab",
+                        Action::Run(Command::Remind { secs, text }),
+                    )]
+                }
+                None => hint("Remind", "start with a time: remind 15m call Anna (max 3 h)"),
+            }
+        }
+        w if w.len() >= 2 && args.is_empty() => {
+            let mut out = Vec::new();
+            for (kw, title, detail) in [
+                ("note", "Note", "note <text> saves a text tile on the shelf"),
+                ("task", "Task", "task <text> [due 17:00 | due tomorrow]"),
+                ("remind", "Remind", "remind 15m <text>"),
+            ] {
+                if kw.starts_with(w) {
+                    out.push(Item::new(Section::Commands, title, detail, Action::Nothing));
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
 }
 
 // ------------------------------------------------------------- calculator
@@ -810,12 +1009,12 @@ pub fn url_candidate(text: &str) -> Option<String> {
     ok.then(|| format!("https://{t}"))
 }
 
-/// `yt cats`, `maps utrecht`, `wiki rust`, `gh serde`: a site search. (name, URL).
+/// `yt cats`, `maps paris`, `wiki rust`, `gh serde`: a site search. (name, URL).
 pub fn web_engine(text: &str) -> Option<(&'static str, String)> {
     const ENGINES: [(&str, &str, &str); 4] = [
         ("yt", "YouTube", "https://www.youtube.com/results?search_query="),
         ("maps", "Google Maps", "https://www.google.com/maps/search/"),
-        ("wiki", "Wikipedia", "https://nl.wikipedia.org/w/index.php?search="),
+        ("wiki", "Wikipedia", "https://en.wikipedia.org/w/index.php?search="),
         ("gh", "GitHub", "https://github.com/search?q="),
     ];
     let (prefix, rest) = text.trim().split_once(' ')?;
@@ -924,20 +1123,283 @@ pub fn merge_files(first: Vec<String>, second: Vec<String>, max: usize) -> Vec<S
 }
 
 // -------------------------------------------------------------- grouping
-/// Build the result items for `query` in section order: Apps, Files, Google, Clipboard
-/// (empty sections are simply absent), or the Commands after a leading `>`.
+/// The calculator rows for a unit or currency conversion, or a status row while the rates are
+/// missing. Empty when the text is not a conversion. Money gets a second row in the `also` currency.
+fn conversion_items(text: &str, rates: RateStatus, also: &str, now: u64) -> Vec<Item> {
+    let detail_of = |amount: f64, from: &str| format!("{} {from}", fmt_number(amount));
+    let status = |title: &str, detail: String| vec![Item::new(Section::Calc, title, detail, Action::Nothing)];
+    match convert::parse(text) {
+        None => Vec::new(),
+        Some(Conversion::Unit { amount, from, value, to }) => {
+            let v = convert::fmt_value(value);
+            vec![Item::new(Section::Calc, format!("= {v} {to}"), detail_of(amount, from), Action::Copy(v))]
+        }
+        Some(Conversion::Currency { amount, from, to }) => match rates {
+            RateStatus::Loading => status("Loading rates\u{2026}", "ECB daily reference rates".into()),
+            RateStatus::Unavailable => status("Rates unavailable", "the ECB rates could not be loaded".into()),
+            RateStatus::Ready(r) => {
+                let Some(v) = r.convert(amount, from, to) else {
+                    return status("Rates unavailable", format!("the ECB does not publish {from} / {to}"));
+                };
+                let money = convert::fmt_money(v);
+                let detail = format!("{} \u{b7} rate from ECB, {}", detail_of(amount, from), convert::date_age(&r.date, now));
+                let mut rows = vec![Item::new(Section::Calc, format!("= {money} {to}"), detail, Action::Copy(money))];
+                if let Some(other) = convert::code_of(also).filter(|c| *c != from && *c != to) {
+                    if let Some(v2) = r.convert(amount, from, other) {
+                        let m2 = convert::fmt_money(v2);
+                        rows.push(Item::new(Section::Calc, format!("= {m2} {other}"), format!("{} in {other}", detail_of(amount, from)), Action::Copy(m2)));
+                    }
+                }
+                rows
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------- shortcuts
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutKind {
+    /// `cmd.<name>`: a file, a program, a URI or a command line.
+    Cmd,
+    /// `web.<name>`: a URL, with `%s` standing for the rest of what you typed.
+    Web,
+}
+
+/// A user shortcut from config.ini.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    pub kind: ShortcutKind,
+    /// What you type, lower-case, no spaces.
+    pub name: String,
+    pub label: String,
+    pub target: String,
+}
+
+impl Shortcut {
+    fn key(&self) -> String {
+        format!("{}.{}", if self.kind == ShortcutKind::Cmd { "cmd" } else { "web" }, self.name)
+    }
+
+    /// The config line for this shortcut. The label is always written, so a `|` inside a command
+    /// is never taken for the separator when the file is read back.
+    pub fn to_line(&self) -> String {
+        format!("{} = {} | {}", self.key(), self.label, self.target)
+    }
+}
+
+/// Read `cmd.<name> = [label |] target` or `web.<name> = [label |] https://...`; `key` is the
+/// lower-cased config key. Anything malformed is skipped.
+pub fn parse_shortcut(key: &str, value: &str) -> Option<Shortcut> {
+    let (kind, name) = if let Some(n) = key.strip_prefix("cmd.") {
+        (ShortcutKind::Cmd, n)
+    } else {
+        (ShortcutKind::Web, key.strip_prefix("web.")?)
+    };
+    let name = name.trim();
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        return None;
+    }
+    let (label, target) = match value.split_once('|') {
+        Some((l, t)) => (l.trim(), t.trim()),
+        None => ("", value.trim()),
+    };
+    if target.is_empty() || (kind == ShortcutKind::Web && !(target.starts_with("https://") || target.starts_with("http://"))) {
+        return None;
+    }
+    let label = if label.is_empty() { name } else { label };
+    Some(Shortcut { kind, name: name.to_string(), label: label.to_string(), target: target.to_string() })
+}
+
+/// The URL of a web shortcut with `%s` replaced by the typed text.
+pub fn web_shortcut_url(template: &str, rest: &str) -> String {
+    template.replace("%s", &url_encode(rest))
+}
+
+fn shortcut_items(shortcuts: &[Shortcut], text: &str) -> Vec<Item> {
+    let t = text.trim();
+    let (first, rest) = t.split_once(char::is_whitespace).map_or((t, ""), |(f, r)| (f, r.trim()));
+    let first = first.to_lowercase();
+    let mut hits: Vec<(u32, &Shortcut)> = Vec::new();
+    for s in shortcuts {
+        // The name decides when you type it (alone or followed by text for %s); otherwise the label.
+        let by_name = if s.name == first {
+            Some(1000)
+        } else if rest.is_empty() && s.name.starts_with(&first) {
+            Some(800)
+        } else {
+            None
+        };
+        if let Some(score) = by_name.or_else(|| match_score(&s.label, t)) {
+            hits.push((score, s));
+        }
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0));
+    hits.into_iter()
+        .take(MAX_SHORTCUTS)
+        .map(|(_, s)| {
+            let action = match s.kind {
+                ShortcutKind::Cmd => Action::Shell(s.target.clone()),
+                ShortcutKind::Web => Action::Web(web_shortcut_url(&s.target, if s.name == first { rest } else { "" })),
+            };
+            Item::new(Section::Shortcuts, s.label.clone(), format!("{} in config.ini", s.key()), action)
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------- file actions
+/// The buttons of a file row's action bar: label and shortcut. Enter on the row itself opens it.
+pub const FILE_ACTIONS: [(&str, &str); 3] =
+    [("Show in folder", "Ctrl+Enter"), ("Copy path", "Ctrl+C"), ("Open with\u{2026}", "Ctrl+O")];
+
+/// Is this a row the action bar applies to?
+pub fn is_file_item(it: &Item) -> bool {
+    matches!(it.action, Action::Open(_))
+}
+
+/// What button `button` of the action bar does for `path`.
+pub fn file_action(path: &str, button: usize) -> Option<Action> {
+    match button {
+        0 => Some(Action::Reveal(path.to_string())),
+        1 => Some(Action::Copy(path.to_string())),
+        2 => Some(Action::OpenWith(path.to_string())),
+        _ => None,
+    }
+}
+
+/// The three buttons of the bar on visible line `vi`, indented past the row's icon. The first
+/// button is the widest because its label is the longest.
+pub fn bar_rects(margin_top: f32, vi: usize) -> [Rect; 3] {
+    let r = line_rect(margin_top, vi);
+    let (x0, gap) = (r.x + 28.0, 6.0);
+    let unit = (r.right() - x0 - 2.0 * gap) / 3.65;
+    let widths = [1.45 * unit, unit, 1.2 * unit];
+    let mut x = x0;
+    let mut out = [r; 3];
+    for (o, w) in out.iter_mut().zip(widths) {
+        *o = Rect::new(x, r.y, w, r.h);
+        x += w + gap;
+    }
+    out
+}
+
+/// Ctrl chords of the launcher.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtrlKey {
+    Enter,
+    C,
+    O,
+}
+
+/// What a Ctrl chord does to `item`: the file shortcuts of the action bar, or copying an emoji.
+pub fn ctrl_action(item: &Item, key: CtrlKey) -> Option<Action> {
+    match (&item.action, key) {
+        (Action::Open(path), CtrlKey::Enter) => file_action(path, 0),
+        (Action::Open(path), CtrlKey::C) => file_action(path, 1),
+        (Action::Open(path), CtrlKey::O) => file_action(path, 2),
+        (Action::PasteText(text), CtrlKey::C) => Some(Action::Copy(text.clone())),
+        _ => None,
+    }
+}
+
+/// Split a `cmd.` target into the file to start and its arguments: `"C:\\a b\\x.exe" -f` or
+/// `notepad.exe notes.txt`. A quoted program keeps its spaces; otherwise the first word is the program.
+pub fn split_command(line: &str) -> (&str, &str) {
+    let t = line.trim();
+    if let Some(rest) = t.strip_prefix('"') {
+        if let Some((file, args)) = rest.split_once('"') {
+            return (file, args.trim());
+        }
+    }
+    t.split_once(char::is_whitespace).map_or((t, ""), |(f, a)| (f, a.trim()))
+}
+
+// -------------------------------------------------------------------- emoji
+/// Tile `col` of an emoji row whose first line is visible line `top` (negative when the row is
+/// scrolled partly off the top).
+pub fn emoji_tile_rect(margin_top: f32, top: isize, col: usize) -> Rect {
+    let base = line_rect(margin_top, 0);
+    let gap = 6.0;
+    let w = (base.w - gap * (EMOJI_COLS - 1) as f32) / EMOJI_COLS as f32;
+    let y = base.y + top as f32 * LINE_H;
+    Rect::new(base.x + col as f32 * (w + gap), y, w, LINE_H * EMOJI_ROW_LINES as f32 - 2.0)
+}
+
+/// The tile column under window x, if any.
+pub fn emoji_col_at(x: f32) -> Option<usize> {
+    (0..EMOJI_COLS).find(|&c| {
+        let r = emoji_tile_rect(0.0, 0, c);
+        x >= r.x && x < r.right()
+    })
+}
+
+fn emoji_items(rest: &str) -> Vec<Item> {
+    emoji::search(rest, MAX_EMOJI)
+        .into_iter()
+        .map(|(c, name)| Item::new(Section::Emoji, c.to_string(), name, Action::PasteText(c.to_string())))
+        .collect()
+}
+
+fn window_items(src: &Sources, query: &str, limit: usize, skip_active: bool) -> Vec<Item> {
+    filter_windows(src.windows, query)
+        .into_iter()
+        .filter(|w| !(skip_active && w.hwnd == src.active))
+        .take(limit)
+        .map(|w| {
+            // The program leads (it is what you recognise); a window without a known program
+            // shows its title alone.
+            let (title, detail) = if w.app.is_empty() { (w.title.clone(), String::new()) } else { (w.app.clone(), w.title.clone()) };
+            Item::new(Section::Windows, title, detail, Action::Focus(w.hwnd))
+        })
+        .collect()
+}
+
+/// "Recent": the newest apps and files you opened through the launcher, mixed, that still exist.
+fn recent_items(src: &Sources) -> Vec<Item> {
+    src.usage
+        .recent_mixed(MAX_RECENT * 4)
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            UseKind::App => {
+                let a = src.apps.iter().find(|a| a.path.eq_ignore_ascii_case(e.key))?;
+                let times = if e.count == 1 { "time" } else { "times" };
+                Some(Item::new(Section::Recent, a.name.clone(), format!("opened {} {times}", e.count), Action::Launch(a.path.clone())))
+            }
+            UseKind::File => {
+                let alive = src.recent_files.iter().any(|f| f.eq_ignore_ascii_case(e.key));
+                let detail = format!("file \u{b7} {}", usage::age_label(e.last, src.now));
+                alive.then(|| Item::new(Section::Recent, file_name(e.key), detail, Action::Open(e.key.to_string())))
+            }
+        })
+        .take(MAX_RECENT)
+        .collect()
+}
+
+/// Build the result items for `query` in section order: Calculator, Shortcuts, Apps, Files, Web,
+/// Clipboard (empty sections are simply absent), the Commands after a leading `>`, the matching
+/// windows after `win`, or the emoji after `:`. An empty query lists recent apps and files, open
+/// windows and the clipboard.
 pub fn build_items(query: &str, src: &Sources) -> Vec<Item> {
     let text = match parse_query(query) {
         Query::Command(rest) => return commands(rest),
+        Query::Windows(rest) => return window_items(src, rest, MAX_WINDOW_HITS, false),
+        Query::Emoji(rest) => return emoji_items(rest),
         Query::Search(t) => t,
     };
     let mut items = Vec::new();
-    if let Some(v) = calc(text) {
-        let r = fmt_number(v);
-        items.push(Item::new(Section::Calc, format!("= {r}"), text.trim(), Action::Copy(r)));
-    }
-    if !text.is_empty() {
-        for a in filter_apps(src.apps, text, MAX_APPS) {
+    if text.is_empty() {
+        items.extend(recent_items(src));
+        items.extend(window_items(src, "", MAX_IDLE_WINDOWS, true));
+    } else {
+        let conv = conversion_items(text, src.rates, src.also, src.now);
+        if !conv.is_empty() {
+            items.extend(conv);
+        } else if let Some(v) = calc(text) {
+            let r = fmt_number(v);
+            items.push(Item::new(Section::Calc, format!("= {r}"), text.trim(), Action::Copy(r)));
+        }
+        items.extend(shortcut_items(src.shortcuts, text));
+        let boost = |a: &AppEntry| src.usage.boost(&a.path, src.now);
+        for a in rank_apps(src.apps, text, MAX_APPS, boost) {
             items.push(Item::new(Section::Apps, a.name.clone(), "", Action::Launch(a.path.clone())));
         }
         for f in rank_files(src.files, text, MAX_FILES) {
@@ -957,16 +1419,37 @@ pub fn build_items(query: &str, src: &Sources) -> Vec<Item> {
     items
 }
 
-/// Section headers between the items; a section without items gets none.
-pub fn layout_lines(items: &[Item]) -> Vec<Line> {
+/// Section headers between the items; a section without items gets none. Emoji items are laid out
+/// as rows of tiles, and `bar` (a file item) gets its action bar underneath. A hint line closes
+/// the list when it holds file rows or emoji.
+pub fn layout_lines(items: &[Item], bar: Option<usize>) -> Vec<Line> {
     let mut lines = Vec::with_capacity(items.len() + 4);
     let mut last = None;
+    let mut hint = false;
+    let mut emoji_seen = 0;
     for (i, it) in items.iter().enumerate() {
         if last != Some(it.section) {
             lines.push(Line::Header(it.section));
             last = Some(it.section);
         }
+        if it.section == Section::Emoji {
+            if emoji_seen % EMOJI_COLS == 0 {
+                lines.extend((0..EMOJI_ROW_LINES).map(|sub| Line::EmojiRow { first: i, sub }));
+            }
+            emoji_seen += 1;
+            hint = true;
+            continue;
+        }
         lines.push(Line::Item(i));
+        if is_file_item(it) {
+            hint = true;
+            if bar == Some(i) {
+                lines.push(Line::Actions(i));
+            }
+        }
+    }
+    if hint {
+        lines.push(Line::Hint);
     }
     lines
 }
@@ -981,6 +1464,10 @@ pub struct Launcher {
     scroll: usize,
     /// The user moved the selection since the query last changed; a late result must not steal it.
     moved: bool,
+    /// The action bar is open under the selected file row.
+    bar: bool,
+    /// The bar's highlighted button.
+    button: usize,
 }
 
 impl Launcher {
@@ -1036,7 +1523,8 @@ impl Launcher {
     pub fn set_items(&mut self, items: Vec<Item>, keep: bool) {
         let prev = (keep && self.moved).then(|| self.selected().map(|i| (i.section, i.action.clone()))).flatten();
         self.items = items;
-        self.lines = layout_lines(&self.items);
+        self.bar = false;
+        self.relayout();
         self.selected =
             prev.and_then(|(s, a)| self.items.iter().position(|i| i.section == s && i.action == a)).unwrap_or(0);
         if !keep {
@@ -1046,8 +1534,98 @@ impl Launcher {
         self.ensure_visible();
     }
 
+    fn relayout(&mut self) {
+        self.lines = layout_lines(&self.items, self.bar_item());
+    }
+
+    /// First item of the emoji row that holds `item`.
+    fn emoji_row_first(&self, item: usize) -> usize {
+        let start = self.items.iter().position(|i| i.section == Section::Emoji).unwrap_or(item);
+        item - (item - start) % EMOJI_COLS
+    }
+
     fn line_of(&self, item: usize) -> usize {
-        self.lines.iter().position(|l| *l == Line::Item(item)).unwrap_or(0)
+        let want = if self.items.get(item).is_some_and(|i| i.section == Section::Emoji) {
+            Line::EmojiRow { first: self.emoji_row_first(item), sub: 0 }
+        } else {
+            Line::Item(item)
+        };
+        self.lines.iter().position(|l| *l == want).unwrap_or(0)
+    }
+
+    /// Lines the selected item occupies below its first (its action bar, or the second line of
+    /// an emoji tile).
+    fn extra_lines(&self) -> usize {
+        match self.selected() {
+            Some(i) if i.section == Section::Emoji => EMOJI_ROW_LINES - 1,
+            Some(_) if self.bar => 1,
+            _ => 0,
+        }
+    }
+
+    /// Close the action bar. True when it was open.
+    pub fn close_bar(&mut self) -> bool {
+        let was = self.bar;
+        self.bar = false;
+        if was {
+            self.relayout();
+        }
+        was
+    }
+
+    /// Tab: open or close the action bar of the selected file row. False for any other row.
+    pub fn toggle_bar(&mut self) -> bool {
+        if !self.selected().is_some_and(is_file_item) {
+            return false;
+        }
+        self.bar = !self.bar;
+        self.button = 0;
+        self.relayout();
+        self.ensure_visible();
+        true
+    }
+
+    pub fn bar_item(&self) -> Option<usize> {
+        self.bar.then_some(self.selected)
+    }
+
+    pub fn bar_button(&self) -> usize {
+        self.button
+    }
+
+    /// Left / Right in the bar: wraps.
+    pub fn move_button(&mut self, delta: isize) {
+        self.button = (self.button as isize + delta).rem_euclid(FILE_ACTIONS.len() as isize) as usize;
+    }
+
+    pub fn set_button(&mut self, button: usize) {
+        if button < FILE_ACTIONS.len() {
+            self.button = button;
+        }
+    }
+
+    /// The action of the highlighted bar button, for the selected file.
+    pub fn bar_action(&self, button: usize) -> Option<Action> {
+        match &self.selected()?.action {
+            Action::Open(path) if self.bar => file_action(path, button),
+            _ => None,
+        }
+    }
+
+    /// Arrow keys over the emoji tiles: `dx` steps along a row, `dy` between rows. False (nothing
+    /// done) when the selection is not an emoji.
+    pub fn move_grid(&mut self, dx: isize, dy: isize) -> bool {
+        if !self.selected().is_some_and(|i| i.section == Section::Emoji) {
+            return false;
+        }
+        let first = self.items.iter().position(|i| i.section == Section::Emoji).unwrap_or(0);
+        let count = self.items.iter().filter(|i| i.section == Section::Emoji).count() as isize;
+        let at = (self.selected - first) as isize;
+        let next = (at + dx + dy * EMOJI_COLS as isize).clamp(0, count - 1);
+        self.selected = first + next as usize;
+        self.moved = true;
+        self.ensure_visible();
+        true
     }
 
     fn max_scroll(&self) -> usize {
@@ -1060,12 +1638,13 @@ impl Launcher {
             return;
         }
         let line = self.line_of(self.selected);
+        let bottom = line + self.extra_lines();
         // Keep the section header with its first row when scrolling up to it.
         let top = if line > 0 && matches!(self.lines[line - 1], Line::Header(_)) { line - 1 } else { line };
         if top < self.scroll {
             self.scroll = top;
-        } else if line >= self.scroll + MAX_LINES {
-            self.scroll = line + 1 - MAX_LINES;
+        } else if bottom >= self.scroll + MAX_LINES {
+            self.scroll = bottom + 1 - MAX_LINES;
         }
         self.scroll = self.scroll.min(self.max_scroll());
     }
@@ -1078,6 +1657,7 @@ impl Launcher {
         }
         self.selected = (self.selected as isize + delta).rem_euclid(n) as usize;
         self.moved = true;
+        self.close_bar();
         self.ensure_visible();
     }
 
@@ -1089,6 +1669,7 @@ impl Launcher {
         }
         self.selected = (self.selected as isize + dir * (MAX_LINES as isize - 2)).clamp(0, n - 1) as usize;
         self.moved = true;
+        self.close_bar();
         self.ensure_visible();
     }
 
@@ -1098,6 +1679,7 @@ impl Launcher {
         }
         self.selected = if last { self.items.len() - 1 } else { 0 };
         self.moved = true;
+        self.close_bar();
         self.ensure_visible();
     }
 
@@ -1106,6 +1688,7 @@ impl Launcher {
         if item < self.items.len() && item != self.selected {
             self.selected = item;
             self.moved = true;
+            self.close_bar();
         }
     }
 
@@ -1132,10 +1715,23 @@ impl Launcher {
     /// The item under (x, y), window coordinates.
     pub fn item_at(&self, margin_top: f32, x: f32, y: f32) -> Option<usize> {
         let vi = visible_line_at(margin_top, x, y)?;
-        match self.visible().get(vi)? {
-            Line::Item(i) => Some(*i),
-            Line::Header(_) => None,
+        match *self.visible().get(vi)? {
+            Line::Item(i) => Some(i),
+            Line::EmojiRow { first, .. } => {
+                let i = first + emoji_col_at(x)?;
+                self.items.get(i).filter(|it| it.section == Section::Emoji).map(|_| i)
+            }
+            Line::Header(_) | Line::Actions(_) | Line::Hint => None,
         }
+    }
+
+    /// The action-bar button under (x, y), if the bar is on screen there.
+    pub fn bar_button_at(&self, margin_top: f32, x: f32, y: f32) -> Option<usize> {
+        let vi = visible_line_at(margin_top, x, y)?;
+        if !matches!(self.visible().get(vi)?, Line::Actions(_)) {
+            return None;
+        }
+        bar_rects(margin_top, vi).iter().position(|r| x >= r.x && x < r.right())
     }
 }
 
@@ -1204,7 +1800,7 @@ impl Hotkey {
         let mut mods = 0;
         for m in &mods_part {
             mods |= match m.to_ascii_lowercase().as_str() {
-                "ctrl" | "control" | "strg" => modk::CONTROL,
+                "ctrl" | "control" => modk::CONTROL,
                 "alt" => modk::ALT,
                 "shift" => modk::SHIFT,
                 "win" | "windows" | "super" | "meta" | "cmd" => modk::WIN,
@@ -1299,6 +1895,29 @@ mod tests {
         items.iter().map(|i| i.title.as_str()).collect()
     }
 
+    static NO_USAGE: Usage = Usage::new();
+
+    /// Sources with nothing in them; tests fill in what they need.
+    fn base<'a>() -> Sources<'a> {
+        Sources {
+            apps: &[],
+            files: &[],
+            clips: &[],
+            windows: &[],
+            active: 0,
+            usage: &NO_USAGE,
+            recent_files: &[],
+            now: 0,
+            rates: RateStatus::Unavailable,
+            shortcuts: &[],
+            also: "",
+        }
+    }
+
+    fn win(hwnd: isize, title: &str, app: &str) -> WindowEntry {
+        WindowEntry { hwnd, title: title.to_string(), app: app.to_string() }
+    }
+
     #[test]
     fn query_parsing() {
         assert_eq!(parse_query("  hello  "), Query::Search("hello"));
@@ -1308,6 +1927,12 @@ mod tests {
         assert_eq!(parse_query(">"), Query::Command(""));
         // a '>' later in the text is just text
         assert_eq!(parse_query("a > b"), Query::Search("a > b"));
+        // the window switcher: the word "win" alone or followed by a filter
+        assert_eq!(parse_query("win"), Query::Windows(""));
+        assert_eq!(parse_query("  WIN  chrome "), Query::Windows("chrome"));
+        assert_eq!(parse_query("win "), Query::Windows(""));
+        assert_eq!(parse_query("windows"), Query::Search("windows"));
+        assert_eq!(parse_query("winamp"), Query::Search("winamp"));
     }
 
     #[test]
@@ -1406,8 +2031,8 @@ mod tests {
         assert_eq!(parse_duration("1h30"), Some(5400)); // trailing bare number = minutes
         assert_eq!(parse_duration("1,5h"), Some(5400));
         assert_eq!(parse_duration("0.5m"), Some(30));
-        assert_eq!(parse_duration("2u"), Some(7200)); // Dutch "uur"
-        assert_eq!(parse_duration("3 minuten"), Some(180));
+        assert_eq!(parse_duration("2 hours"), Some(7200));
+        assert_eq!(parse_duration("3 minutes"), Some(180));
         assert_eq!(parse_duration("1:30"), Some(90));
         assert_eq!(parse_duration("1:02:03"), Some(3723));
         assert_eq!(parse_duration("0"), None);
@@ -1449,13 +2074,11 @@ mod tests {
         assert_eq!(commands("tim")[0].action, Action::Nothing);
         assert_eq!(commands("timer soon")[0].action, Action::Nothing);
         assert_eq!(commands("timer 9h")[0].action, Action::Nothing);
-        // settings, English and Dutch, by prefix
-        assert_eq!(commands("instellingen")[0].action, Action::Run(Command::Settings));
-        assert_eq!(commands("inst")[0].action, Action::Run(Command::Settings));
+        // settings, by any prefix of a key
         assert_eq!(commands("settings")[0].action, Action::Run(Command::Settings));
+        assert_eq!(commands("pref")[0].action, Action::Run(Command::Settings));
         // clear clipboard
-        assert_eq!(commands("klembord wissen")[0].action, Action::Run(Command::ClearClipboard));
-        assert_eq!(commands("klem")[0].action, Action::Run(Command::ClearClipboard));
+        assert_eq!(commands("wipe clip")[0].action, Action::Run(Command::ClearClipboard));
         assert_eq!(commands("  clear   clipboard ")[0].action, Action::Run(Command::ClearClipboard));
         assert_eq!(commands("clear")[0].action, Action::Run(Command::ClearClipboard));
         // unknown
@@ -1463,11 +2086,11 @@ mod tests {
         // "set" finds settings only; word prefixes work too ("pap" is not "recycle bin")
         assert_eq!(titles(&commands("set")), vec!["Open settings"]);
         assert_eq!(titles(&commands("bin")), vec!["Recycle Bin"]);
-        // new commands, English and Dutch
+        // more commands
         assert_eq!(commands("stopwatch")[0].action, Action::Run(Command::Stopwatch));
         assert_eq!(commands("timer stop")[0].action, Action::Run(Command::StopTimer));
-        assert_eq!(commands("slaap")[0].action, Action::Run(Command::System(SysCmd::Sleep)));
-        assert_eq!(commands("herstart")[0].action, Action::Run(Command::System(SysCmd::Restart)));
+        assert_eq!(commands("suspend")[0].action, Action::Run(Command::System(SysCmd::Sleep)));
+        assert_eq!(commands("reboot")[0].action, Action::Run(Command::System(SysCmd::Restart)));
         assert_eq!(commands("wifi")[0].action, Action::Run(Command::Shell("ms-settings:network-wifi")));
         assert_eq!(commands("cancel shut")[0].action, Action::Run(Command::System(SysCmd::Cancel)));
         assert_eq!(commands("quit")[0].action, Action::Run(Command::Quit));
@@ -1480,6 +2103,60 @@ mod tests {
                 assert!(cmd_matches(c, k), "{k}");
             }
         }
+    }
+
+    #[test]
+    fn note_task_and_remind_commands() {
+        let one = |q: &str| {
+            let v = commands(q);
+            assert_eq!(v.len(), 1, "{q}: {:?}", v.iter().map(|i| &i.title).collect::<Vec<_>>());
+            v.into_iter().next().unwrap()
+        };
+        // the text keeps its case
+        let n = one("note Call Anna about the Budget");
+        assert_eq!(n.action, Action::Run(Command::Note("Call Anna about the Budget".into())));
+        assert_eq!(n.title, "Save note \u{b7} Call Anna about the Budget");
+        assert_eq!(one("NOTE x").action, Action::Run(Command::Note("x".into())));
+        let long = one(&format!("note {}", "w".repeat(200)));
+        assert!(long.title.chars().count() < 60 && long.title.ends_with('\u{2026}'));
+        if let Action::Run(Command::Note(t)) = &long.action {
+            assert_eq!(t.len(), 200);
+        } else {
+            panic!("not a note");
+        }
+        // tasks, with and without a due clause
+        let t = one("task Buy Milk");
+        assert_eq!(t.action, Action::Run(Command::Task { text: "Buy Milk".into(), due: Due::None }));
+        assert_eq!(t.detail, "no due time");
+        let t = one("task send report due tomorrow 9:30");
+        assert_eq!(t.action, Action::Run(Command::Task { text: "send report".into(), due: Due::Tomorrow(Some((9, 30))) }));
+        assert_eq!(t.detail, "due tomorrow 09:30");
+        assert_eq!(one("task call due 17:00").detail, "due 17:00");
+        assert_eq!(one("task due 17:00").action, Action::Nothing);
+        // reminders
+        let r = one("remind 15m call Anna");
+        assert_eq!(r.action, Action::Run(Command::Remind { secs: 900, text: "call Anna".into() }));
+        assert_eq!(r.title, "Remind in 15 min \u{b7} call Anna");
+        assert_eq!(one("remind 90s").action, Action::Run(Command::Remind { secs: 90, text: String::new() }));
+        assert_eq!(one("remind 1h30m stretch").action, Action::Run(Command::Remind { secs: 5400, text: "stretch".into() }));
+        assert_eq!(one("remind soon call").action, Action::Nothing);
+        assert_eq!(one("remind 9h x").action, Action::Nothing);
+        // the bare words and prefixes only explain
+        for q in ["note", "task", "remind", "no", "ta", "rem"] {
+            assert_eq!(commands(q)[0].action, Action::Nothing, "{q}");
+        }
+        assert_eq!(commands("not")[0].title, "Note");
+        // "re" is also the start of other commands; the hint comes first and does not hide them
+        let re = commands("re");
+        assert_eq!(re[0].title, "Remind");
+        assert!(re.len() > 1);
+        // a plain ">" does not list them, and unrelated words are untouched
+        assert_eq!(commands("").len(), COMMANDS.len() + 1);
+        assert!(commands("frobnicate").is_empty());
+        // "task manager" still opens Task Manager, first in the list
+        let tm = commands("task manager");
+        assert_eq!(tm[0].action, Action::Run(Command::Shell("taskmgr")));
+        assert!(tm.iter().any(|i| i.action == Action::Run(Command::Task { text: "manager".into(), due: Due::None })));
     }
 
     #[test]
@@ -1518,7 +2195,7 @@ mod tests {
 
     #[test]
     fn calc_row_comes_first_and_copies() {
-        let src = Sources { apps: &[], files: &[], clips: &[] };
+        let src = base();
         let items = build_items("6*7", &src);
         assert_eq!(items[0].section, Section::Calc);
         assert_eq!(items[0].title, "= 42");
@@ -1530,7 +2207,7 @@ mod tests {
     #[test]
     fn urls_and_site_searches() {
         assert_eq!(url_candidate("github.com/rust-lang").as_deref(), Some("https://github.com/rust-lang"));
-        assert_eq!(url_candidate("www.nu.nl").as_deref(), Some("https://www.nu.nl"));
+        assert_eq!(url_candidate("www.example.org").as_deref(), Some("https://www.example.org"));
         assert_eq!(url_candidate("https://x.y/z").as_deref(), Some("https://x.y/z"));
         for t in ["notes.txt", "main.rs", "hello world.com", "3.14", "com", "a..com", ""] {
             assert_eq!(url_candidate(t), None, "{t}");
@@ -1541,7 +2218,7 @@ mod tests {
         assert!(web_engine("yt").is_none());
         assert!(web_engine("yt   ").is_none());
         assert!(web_engine("zzz foo").is_none());
-        let src = Sources { apps: &[], files: &[], clips: &[] };
+        let src = base();
         let items = build_items("gh serde", &src);
         let web: Vec<&str> = items.iter().filter(|i| i.section == Section::Web).map(|i| i.title.as_str()).collect();
         assert_eq!(web, vec!["Search GitHub", "Search Google for \"gh serde\""]);
@@ -1611,7 +2288,7 @@ mod tests {
         let a = apps();
         let files = vec!["C:\\docs\\code notes.txt".to_string()];
         let clips = vec![(3usize, "some code snippet".to_string()), (7, "other code".to_string())];
-        let src = Sources { apps: &a, files: &files, clips: &clips };
+        let src = Sources { apps: &a, files: &files, clips: &clips, ..base() };
         let items = build_items("code", &src);
         let secs: Vec<Section> = items.iter().map(|i| i.section).collect();
         assert_eq!(
@@ -1626,7 +2303,7 @@ mod tests {
         assert_eq!(items[3].action, Action::Paste(3));
 
         // nothing matches but the query is not empty: Google (and clipboard) remain, apps / files vanish
-        let none = Sources { apps: &a, files: &[], clips: &[] };
+        let none = Sources { apps: &a, ..base() };
         let items = build_items("qqqq", &none);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].section, Section::Web);
@@ -1647,7 +2324,7 @@ mod tests {
         let many: Vec<AppEntry> = (0..20).map(|i| app(&format!("tool {i}"))).collect();
         let files: Vec<String> = (0..30).map(|i| format!("C:\\f\\tool{i}.txt")).collect();
         let clips: Vec<(usize, String)> = (0..20).map(|i| (i, format!("tool clip {i}"))).collect();
-        let items = build_items("tool", &Sources { apps: &many, files: &files, clips: &clips });
+        let items = build_items("tool", &Sources { apps: &many, files: &files, clips: &clips, ..base() });
         let n = |s: Section| items.iter().filter(|i| i.section == s).count();
         assert_eq!((n(Section::Apps), n(Section::Files), n(Section::Web), n(Section::Clipboard)), (5, 8, 1, 5));
     }
@@ -1660,17 +2337,17 @@ mod tests {
             Item::new(Section::Web, "g", "", Action::Nothing),
         ];
         assert_eq!(
-            layout_lines(&items),
+            layout_lines(&items, None),
             vec![Line::Header(Section::Apps), Line::Item(0), Line::Item(1), Line::Header(Section::Web), Line::Item(2)]
         );
-        assert!(layout_lines(&[]).is_empty());
+        assert!(layout_lines(&[], None).is_empty());
     }
 
     fn many_items(n: usize) -> Vec<Item> {
         (0..n)
             .map(|i| {
                 let s = if i < 5 { Section::Apps } else { Section::Files };
-                Item::new(s, format!("row {i}"), "", Action::Open(format!("p{i}")))
+                Item::new(s, format!("row {i}"), "", Action::Launch(format!("p{i}")))
             })
             .collect()
     }
@@ -1877,5 +2554,409 @@ mod tests {
         assert!(r[0].ends_with("Programs") && r[0].starts_with("C:\\Users\\me\\AppData\\Roaming"));
         assert_eq!(start_menu_roots(None, Some("")).len(), 0);
         assert_eq!(start_menu_roots(None, Some("C:\\ProgramData")).len(), 1);
+    }
+
+    #[test]
+    fn conversions_replace_the_calculator_row() {
+        let src = base();
+        let items = build_items("5 km in miles", &src);
+        assert_eq!(items[0].section, Section::Calc);
+        assert_eq!(items[0].title, "= 3.106856 mi");
+        assert_eq!(items[0].detail, "5 km");
+        assert_eq!(items[0].action, Action::Copy("3.106856".into()));
+        let items = build_items("72 f to c", &src);
+        assert_eq!(items[0].title, "= 22.22222 \u{b0}C");
+        // a plain sum still calculates
+        assert_eq!(build_items("2+3", &src)[0].title, "= 5");
+        // a conversion between unrelated units is just a search
+        assert!(build_items("5 km in kg", &src).iter().all(|i| i.section != Section::Calc));
+    }
+
+    #[test]
+    fn currency_rows_follow_the_rate_status() {
+        let xml = "<Cube time='2026-11-30'><Cube currency='USD' rate='1.2'/><Cube currency='JPY' rate='150'/><Cube currency='GBP' rate='0.8'/>\
+            <Cube currency='BGN' rate='1.9'/><Cube currency='CZK' rate='25'/><Cube currency='DKK' rate='7.4'/><Cube currency='HUF' rate='400'/>\
+            <Cube currency='PLN' rate='4.2'/><Cube currency='RON' rate='5'/><Cube currency='SEK' rate='11'/></Cube>";
+        let rates = convert::Rates::parse_ecb(xml).unwrap();
+        let with = |status| {
+            let src = Sources { rates: status, now: 1796212800, ..base() };
+            build_items("12 usd in eur", &src)
+        };
+        let ready = with(RateStatus::Ready(&rates));
+        assert_eq!((ready[0].title.as_str(), ready[0].detail.as_str()), ("= 10.00 EUR", "12 USD \u{b7} rate from ECB, 2 days ago"));
+        assert_eq!(ready[0].action, Action::Copy("10.00".into()));
+        let loading = with(RateStatus::Loading);
+        assert_eq!(loading[0].title, "Loading rates\u{2026}");
+        assert!(!loading[0].runnable());
+        let off = with(RateStatus::Unavailable);
+        assert_eq!(off[0].title, "Rates unavailable");
+        assert!(!off[0].runnable());
+        // a currency the feed does not carry
+        let src = Sources { rates: RateStatus::Ready(&rates), ..base() };
+        let missing = build_items("5 eur in zar", &src);
+        assert_eq!(missing[0].title, "Rates unavailable");
+        // every conversion row is followed by the usual Google row
+        assert_eq!(off.last().unwrap().section, Section::Web);
+    }
+
+    #[test]
+    fn frequency_reorders_equal_matches_only() {
+        let a = apps();
+        let mut usage = Usage::new();
+        let code = a[0].path.clone();
+        assert_eq!(a[0].name, "Visual Studio Code");
+        let order = |u: &Usage| {
+            rank_apps(&a, "vs", 5, |e| u.boost(&e.path, 1000)).iter().map(|e| e.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&usage), vec!["Visual Studio", "Visual Studio Code"]);
+        for i in 0..5 {
+            usage.record(UseKind::App, &code, 900 + i);
+        }
+        assert_eq!(order(&usage), vec!["Visual Studio Code", "Visual Studio"]);
+        // a heavily used prefix match never beats the exact match
+        let mut heavy = Usage::new();
+        for i in 0..100 {
+            heavy.record(UseKind::App, &a[3].path, 900 + i);
+        }
+        assert_eq!(a[3].name, "Notepad++");
+        let hit = rank_apps(&a, "notepad", 5, |e| heavy.boost(&e.path, 1000));
+        assert_eq!(hit.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["Notepad", "Notepad++"]);
+    }
+
+    #[test]
+    fn window_filter_matches_title_and_program() {
+        let w = vec![
+            win(1, "Inbox - Mail", "Chrome"),
+            win(2, "notes.txt - Notepad", "Notepad"),
+            win(3, "Chrome settings", "Chrome"),
+            win(4, "report.docx - Word", "Winword"),
+        ];
+        let hits = |q: &str| filter_windows(&w, q).iter().map(|e| e.hwnd).collect::<Vec<_>>();
+        assert_eq!(hits(""), vec![1, 2, 3, 4]);
+        // the program name counts; equal matches stay in front-to-back order
+        assert_eq!(hits("chrome"), vec![1, 3]);
+        assert_eq!(hits("settings"), vec![3]);
+        assert_eq!(hits("note"), vec![2]);
+        assert_eq!(hits("report word"), vec![4]);
+        assert_eq!(hits("INBOX"), vec![1]);
+        assert!(hits("zzz").is_empty());
+    }
+
+    #[test]
+    fn window_rows_for_win_and_for_the_idle_list() {
+        let w = vec![win(10, "Current - Editor", "Code"), win(11, "Inbox", "Mail"), win(12, "Docs", "Chrome")];
+        let src = Sources { windows: &w, active: 10, ..base() };
+        // empty query: the window you came from is left out
+        let idle = build_items("", &src);
+        assert_eq!(idle.iter().map(|i| i.action.clone()).collect::<Vec<_>>(), vec![Action::Focus(11), Action::Focus(12)]);
+        assert!(idle.iter().all(|i| i.section == Section::Windows));
+        assert_eq!(idle[0].verb(), "Switch");
+        assert_eq!((idle[0].title.as_str(), idle[0].detail.as_str()), ("Mail", "Inbox"));
+        // `win` lists everything, `win x` filters; nothing else is mixed in
+        assert_eq!(build_items("win", &src).len(), 3);
+        let hit = build_items("win chrome", &src);
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].action, Action::Focus(12));
+        assert!(build_items("win nothing here", &src).is_empty());
+        // ordinary text never lists windows
+        assert!(build_items("inbox", &src).iter().all(|i| i.section != Section::Windows));
+        // the idle list is capped
+        let many: Vec<WindowEntry> = (0..10).map(|i| win(100 + i, &format!("w{i}"), "App")).collect();
+        let src = Sources { windows: &many, ..base() };
+        assert_eq!(build_items("", &src).len(), MAX_IDLE_WINDOWS);
+        assert_eq!(build_items("win", &src).len(), MAX_WINDOW_HITS);
+    }
+
+    #[test]
+    fn idle_list_orders_recents_windows_then_clipboard() {
+        let a = apps();
+        let mut usage = Usage::new();
+        usage.record(UseKind::App, &a[2].path, 10);
+        usage.record(UseKind::App, &a[4].path, 20);
+        usage.record(UseKind::File, "C:\\docs\\a.txt", 25);
+        usage.record(UseKind::File, "C:\\docs\\gone.txt", 26); // deleted since: not listed
+        usage.record(UseKind::App, "C:\\Menu\\Removed.lnk", 30); // no longer installed: not listed
+        let w = vec![win(7, "Mail", "Outlook")];
+        let files = vec!["C:\\docs\\a.txt".to_string()];
+        let clips = vec![(0usize, "copied text".to_string())];
+        let src = Sources { apps: &a, windows: &w, usage: &usage, recent_files: &files, clips: &clips, ..base() };
+        let items = build_items("  ", &src);
+        let secs: Vec<Section> = items.iter().map(|i| i.section).collect();
+        assert_eq!(secs, vec![Section::Recent, Section::Recent, Section::Recent, Section::Windows, Section::Clipboard]);
+        // newest first, apps and files mixed
+        assert_eq!((items[0].title.as_str(), items[0].detail.as_str()), ("a.txt", "file \u{b7} today"));
+        assert_eq!(items[0].action, Action::Open("C:\\docs\\a.txt".into()));
+        assert_eq!((items[1].title.as_str(), items[1].detail.as_str()), ("Paint", "opened 1 time"));
+        assert_eq!(items[2].title, "Notepad");
+        // typing something removes the idle sections
+        assert!(build_items("paint", &src).iter().all(|i| !matches!(i.section, Section::Recent | Section::Windows)));
+        // the section is capped
+        let mut many = Usage::new();
+        let list: Vec<String> = (0..9).map(|i| format!("C:\\f{i}.txt")).collect();
+        for (i, f) in list.iter().enumerate() {
+            many.record(UseKind::File, f, 100 + i as u64);
+        }
+        let src = Sources { usage: &many, recent_files: &list, ..base() };
+        assert_eq!(build_items("", &src).len(), MAX_RECENT);
+        // a repeated app says "times"
+        let mut twice = Usage::new();
+        twice.record(UseKind::App, &a[2].path, 1);
+        twice.record(UseKind::App, &a[2].path, 2);
+        let src = Sources { apps: &a, usage: &twice, ..base() };
+        assert_eq!(build_items("", &src)[0].detail, "opened 2 times");
+    }
+
+    #[test]
+    fn section_titles_and_verbs() {
+        assert_eq!(Section::Windows.title(), "Open windows");
+        assert_eq!(Section::Recent.title(), "Recent");
+        assert_eq!(Section::Shortcuts.title(), "Shortcuts");
+        assert_eq!(Section::Emoji.title(), "Emoji");
+        let verb = |a| Item::new(Section::Apps, "x", "", a).verb();
+        assert_eq!(verb(Action::Launch("p".into())), "Open");
+        assert_eq!(verb(Action::Web("u".into())), "Open");
+        assert_eq!(verb(Action::Reveal("p".into())), "Show");
+        assert_eq!(verb(Action::Shell("c".into())), "Run");
+        assert_eq!(verb(Action::PasteText("e".into())), "Paste");
+    }
+
+    #[test]
+    fn second_currency_row() {
+        let xml = "<Cube time='2026-11-30'><Cube currency='USD' rate='1.2'/><Cube currency='JPY' rate='150'/><Cube currency='GBP' rate='0.8'/>\
+            <Cube currency='BGN' rate='1.9'/><Cube currency='CZK' rate='25'/><Cube currency='DKK' rate='7.4'/><Cube currency='HUF' rate='400'/>\
+            <Cube currency='PLN' rate='4.2'/><Cube currency='RON' rate='5'/><Cube currency='SEK' rate='11'/></Cube>";
+        let rates = convert::Rates::parse_ecb(xml).unwrap();
+        let calc_rows = |q: &str, also: &'static str| {
+            let src = Sources { rates: RateStatus::Ready(&rates), also, ..base() };
+            build_items(q, &src).into_iter().filter(|i| i.section == Section::Calc).collect::<Vec<_>>()
+        };
+        let rows = calc_rows("12 usd in eur", "gbp");
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[1].title.as_str(), rows[1].detail.as_str()), ("= 8.00 GBP", "12 USD in GBP"));
+        // no second row when it would repeat the first, or when none is set, or for units
+        assert_eq!(calc_rows("12 usd in gbp", "gbp").len(), 1);
+        assert_eq!(calc_rows("12 usd in eur", "").len(), 1);
+        assert_eq!(calc_rows("12 usd in eur", "xyz").len(), 1);
+        assert_eq!(calc_rows("5 km in miles", "gbp").len(), 1);
+    }
+
+    fn shortcut(key: &str, value: &str) -> Shortcut {
+        parse_shortcut(key, value).unwrap()
+    }
+
+    #[test]
+    fn shortcut_lines_parse_and_round_trip() {
+        let c = shortcut("cmd.code", "Visual Studio Code | C:\\Apps\\Code.exe");
+        assert_eq!((c.kind.clone(), c.name.as_str(), c.label.as_str(), c.target.as_str()), (ShortcutKind::Cmd, "code", "Visual Studio Code", "C:\\Apps\\Code.exe"));
+        // without a label the name is shown
+        assert_eq!(shortcut("cmd.calc", "calc.exe").label, "calc");
+        let w = shortcut("web.gh", "GitHub search | https://github.com/search?q=%s");
+        assert_eq!(w.kind, ShortcutKind::Web);
+        // a pipe inside a command survives the round trip because the label is always written
+        let p = shortcut("cmd.pipe", "cmd /c dir | more");
+        assert_eq!(p.label, "cmd /c dir");
+        let again = parse_shortcut("cmd.pipe", p.to_line().split_once(" = ").unwrap().1).unwrap();
+        assert_eq!(again, p);
+        let sp = Shortcut { kind: ShortcutKind::Cmd, name: "x".into(), label: "X".into(), target: "a | b".into() };
+        let back = parse_shortcut("cmd.x", sp.to_line().split_once(" = ").unwrap().1).unwrap();
+        assert_eq!(back, sp);
+        // damage is skipped
+        for (k, v) in [("cmd.", "x"), ("cmd.a b", "x"), ("cmd.a", ""), ("cmd.a", "label |"), ("web.a", "ftp://x/%s"), ("web.a", "no scheme"), ("other.a", "x")] {
+            assert!(parse_shortcut(k, v).is_none(), "{k} = {v}");
+        }
+    }
+
+    #[test]
+    fn shortcuts_match_by_name_and_label() {
+        let list = vec![
+            shortcut("cmd.code", "Visual Studio Code | C:\\Apps\\Code.exe"),
+            shortcut("cmd.cal", "Calendar | outlookcal:"),
+            shortcut("web.gh", "GitHub | https://github.com/search?q=%s"),
+        ];
+        let src = Sources { shortcuts: &list, ..base() };
+        let rows = |q: &str| build_items(q, &src).into_iter().filter(|i| i.section == Section::Shortcuts).collect::<Vec<_>>();
+        // the exact name leads, then name prefixes
+        let r = rows("cal");
+        assert_eq!(r.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), vec!["Calendar"]);
+        assert_eq!(r[0].action, Action::Shell("outlookcal:".into()));
+        assert_eq!(r[0].detail, "cmd.cal in config.ini");
+        assert_eq!(rows("co")[0].action, Action::Shell("C:\\Apps\\Code.exe".into()));
+        // the label matches too
+        assert_eq!(rows("studio").len(), 1);
+        // a web shortcut takes the rest of the line
+        let g = rows("gh rust & more");
+        assert_eq!(g[0].action, Action::Web("https://github.com/search?q=rust+%26+more".into()));
+        assert!(rows("zzz").is_empty());
+        // the section sits after the calculator and before the apps
+        let mut with_app = Sources { shortcuts: &list, ..base() };
+        let a = apps();
+        with_app.apps = &a;
+        let secs: Vec<Section> = build_items("code", &with_app).iter().map(|i| i.section).collect();
+        let first_shortcut = secs.iter().position(|s| *s == Section::Shortcuts).unwrap();
+        assert!(secs.iter().position(|s| *s == Section::Apps).map_or(true, |p| p > first_shortcut));
+    }
+
+    #[test]
+    fn ctrl_chords() {
+        let file = Item::new(Section::Files, "f", "", Action::Open("C:\\d\\f.txt".into()));
+        assert_eq!(ctrl_action(&file, CtrlKey::Enter), Some(Action::Reveal("C:\\d\\f.txt".into())));
+        assert_eq!(ctrl_action(&file, CtrlKey::C), Some(Action::Copy("C:\\d\\f.txt".into())));
+        assert_eq!(ctrl_action(&file, CtrlKey::O), Some(Action::OpenWith("C:\\d\\f.txt".into())));
+        let emoji = Item::new(Section::Emoji, "\u{1F525}", "fire", Action::PasteText("\u{1F525}".into()));
+        assert_eq!(ctrl_action(&emoji, CtrlKey::C), Some(Action::Copy("\u{1F525}".into())));
+        assert_eq!(ctrl_action(&emoji, CtrlKey::O), None);
+        let app = Item::new(Section::Apps, "a", "", Action::Launch("x".into()));
+        assert_eq!(ctrl_action(&app, CtrlKey::C), None);
+    }
+
+    #[test]
+    fn commands_split_into_program_and_arguments() {
+        assert_eq!(split_command("notepad.exe notes.txt"), ("notepad.exe", "notes.txt"));
+        assert_eq!(split_command("  calc.exe  "), ("calc.exe", ""));
+        assert_eq!(split_command("\"C:\\Program Files\\x.exe\" --flag a"), ("C:\\Program Files\\x.exe", "--flag a"));
+        assert_eq!(split_command("\"C:\\a b\\x.exe\""), ("C:\\a b\\x.exe", ""));
+        assert_eq!(split_command("outlookcal:"), ("outlookcal:", ""));
+        assert_eq!(split_command("\"unterminated x"), ("\"unterminated", "x"));
+    }
+
+    fn file_items(n: usize) -> Vec<Item> {
+        (0..n).map(|i| Item::new(Section::Files, format!("f{i}"), "C:\\d", Action::Open(format!("C:\\d\\f{i}.txt")))).collect()
+    }
+
+    #[test]
+    fn file_rows_get_a_bar_and_a_hint() {
+        let items = file_items(2);
+        assert_eq!(
+            layout_lines(&items, Some(0)),
+            vec![Line::Header(Section::Files), Line::Item(0), Line::Actions(0), Line::Item(1), Line::Hint]
+        );
+        assert_eq!(layout_lines(&items, None).len(), 4);
+        // rows that are not files get neither
+        let apps = vec![Item::new(Section::Apps, "a", "", Action::Launch("x".into()))];
+        assert_eq!(layout_lines(&apps, Some(0)), vec![Line::Header(Section::Apps), Line::Item(0)]);
+    }
+
+    #[test]
+    fn tab_opens_the_bar_for_the_selected_file() {
+        let mut l = Launcher::new();
+        let mut items = vec![Item::new(Section::Apps, "app", "", Action::Launch("x".into()))];
+        items.extend(file_items(3));
+        l.set_items(items, false);
+        assert!(!l.toggle_bar(), "an app row has no bar");
+        l.move_selection(1);
+        assert!(l.toggle_bar());
+        assert_eq!(l.bar_item(), Some(1));
+        assert_eq!(l.total_lines(), 8); // two headers, four rows, the bar and the hint
+        assert_eq!(l.bar_action(0), Some(Action::Reveal("C:\\d\\f0.txt".into())));
+        assert_eq!(l.bar_action(1), Some(Action::Copy("C:\\d\\f0.txt".into())));
+        assert_eq!(l.bar_action(2), Some(Action::OpenWith("C:\\d\\f0.txt".into())));
+        assert_eq!(l.bar_action(3), None);
+        l.move_button(-1);
+        assert_eq!(l.bar_button(), 2);
+        l.move_button(1);
+        assert_eq!(l.bar_button(), 0);
+        // Tab again, or moving the selection, closes it
+        assert!(l.toggle_bar());
+        assert_eq!(l.bar_item(), None);
+        assert_eq!(l.bar_action(0), None);
+        assert!(l.toggle_bar());
+        l.move_selection(1);
+        assert_eq!(l.bar_item(), None);
+        assert!(!l.close_bar());
+        assert!(l.toggle_bar());
+        assert!(l.close_bar());
+    }
+
+    #[test]
+    fn the_bar_stays_on_screen() {
+        let mut l = Launcher::new();
+        l.set_items(file_items(20), false);
+        l.select_edge(true);
+        assert!(l.toggle_bar());
+        let vis = l.visible();
+        assert!(vis.contains(&Line::Actions(19)), "the bar of the last row must be visible: {vis:?}");
+        assert_eq!(l.visible().len(), MAX_LINES);
+    }
+
+    #[test]
+    fn bar_buttons_are_hit_testable() {
+        let mut l = Launcher::new();
+        l.set_items(file_items(2), false);
+        l.toggle_bar();
+        let top = 8.0;
+        let vi = l.visible().iter().position(|x| matches!(x, Line::Actions(_))).unwrap();
+        let rects = bar_rects(top, vi);
+        assert!(rects[0].right() <= rects[1].x && rects[1].right() <= rects[2].x);
+        assert!(rects[2].right() <= line_rect(top, vi).right());
+        for (b, r) in rects.iter().enumerate() {
+            assert_eq!(l.bar_button_at(top, r.cx(), r.cy()), Some(b));
+        }
+        let row = line_rect(top, vi - 1);
+        assert_eq!(l.bar_button_at(top, row.cx(), row.cy()), None);
+        assert_eq!(l.item_at(top, rects[0].cx(), rects[0].cy()), None);
+    }
+
+    #[test]
+    fn emoji_query_lists_tiles_in_rows() {
+        let src = base();
+        let items = build_items(":fire", &src);
+        assert_eq!(items[0].section, Section::Emoji);
+        assert_eq!(items[0].title, "\u{1F525}");
+        assert_eq!(items[0].action, Action::PasteText("\u{1F525}".into()));
+        assert_eq!(items[0].verb(), "Paste");
+        assert!(items.iter().all(|i| i.section == Section::Emoji));
+        assert_eq!(parse_query(" :fire "), Query::Emoji("fire"));
+        // a bare colon shows the popular set, which fills two rows of tiles
+        let all = build_items(":", &src);
+        assert_eq!(all.len(), MAX_EMOJI);
+        let lines = layout_lines(&all, None);
+        assert_eq!(lines.len(), 1 + (MAX_EMOJI / EMOJI_COLS) * EMOJI_ROW_LINES + 1);
+        assert_eq!(lines[1], Line::EmojiRow { first: 0, sub: 0 });
+        assert_eq!(lines[2], Line::EmojiRow { first: 0, sub: 1 });
+        assert_eq!(lines[3], Line::EmojiRow { first: EMOJI_COLS, sub: 0 });
+        assert_eq!(*lines.last().unwrap(), Line::Hint);
+        assert!(build_items(":qqqqzzzz", &src).is_empty());
+    }
+
+    #[test]
+    fn arrows_walk_the_emoji_grid() {
+        let mut l = Launcher::new();
+        let src = base();
+        l.set_items(build_items(":", &src), false);
+        assert!(l.move_grid(1, 0));
+        assert_eq!(l.selected_index(), 1);
+        assert!(l.move_grid(0, 1));
+        assert_eq!(l.selected_index(), 1 + EMOJI_COLS);
+        l.move_grid(0, 1); // no third row: stays on the last
+        assert_eq!(l.selected_index(), MAX_EMOJI - 1);
+        l.move_grid(5, 0); // clamps at the end
+        assert_eq!(l.selected_index(), MAX_EMOJI - 1);
+        l.move_grid(-100, 0);
+        assert_eq!(l.selected_index(), 0);
+        // not an emoji: nothing happens
+        let mut other = Launcher::new();
+        other.set_items(file_items(2), false);
+        assert!(!other.move_grid(1, 0));
+    }
+
+    #[test]
+    fn emoji_tiles_are_hit_testable() {
+        let mut l = Launcher::new();
+        let src = base();
+        l.set_items(build_items(":", &src), false);
+        let top = 8.0;
+        // visible lines: header, then two lines per row
+        let r = emoji_tile_rect(top, 1, 2);
+        assert_eq!(l.item_at(top, r.cx(), r.cy()), Some(2));
+        let second_line = emoji_tile_rect(top, 1, 2);
+        assert_eq!(l.item_at(top, second_line.cx(), second_line.y + second_line.h - 2.0), Some(2));
+        let r = emoji_tile_rect(top, 3, 5);
+        assert_eq!(l.item_at(top, r.cx(), r.cy()), Some(EMOJI_COLS + 5));
+        assert_eq!(l.item_at(top, 1.0, r.cy()), None);
+        // the header line is not a tile
+        let h = line_rect(top, 0);
+        assert_eq!(l.item_at(top, h.cx(), h.cy()), None);
+        assert_eq!(emoji_col_at(emoji_tile_rect(0.0, 0, 4).cx()), Some(4));
+        assert_eq!(emoji_col_at(0.0), None);
     }
 }

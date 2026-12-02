@@ -6,12 +6,15 @@
 use crate::ffi::wide;
 use crate::ffi::{
     CreateEventW, PostMessageW, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW,
-    WaitForMultipleObjects, HANDLE, HKEY_CURRENT_USER, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, WaitForMultipleObjects,
+    WaitForSingleObject, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_SIZE, HANDLE, INFINITE, HKEY_CURRENT_USER, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
     RRF_RT_REG_QWORD,
 };
-use crate::win::{WM_APP_BT, WM_APP_PRIVACY, WM_APP_VOLUME};
+use crate::activity::{part_name, Link, Part};
+use crate::win::{WM_APP_BT, WM_APP_DOWNLOAD, WM_APP_PRIVACY, WM_APP_VOLUME, WM_APP_WIFI};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,6 +24,7 @@ use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, Bl
 use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher};
 use windows::Foundation::Collections::IIterable;
 use windows::Foundation::TypedEventHandler;
+use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
@@ -303,6 +307,100 @@ pub fn spawn_bluetooth(hwnd: HANDLE) -> Arc<Mutex<Vec<BtEvent>>> {
         }
         loop {
             std::thread::park(); // keeps the watchers alive; their events run on the thread pool
+        }
+    });
+    shared
+}
+
+// --------------------------------------------------------------- downloads
+/// The folder watched for partial downloads: `downloads_dir` from the config, else the user's
+/// Downloads folder.
+pub fn downloads_dir(configured: &str) -> Option<PathBuf> {
+    if !configured.is_empty() {
+        return Some(PathBuf::from(configured));
+    }
+    std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads"))
+}
+
+/// Partial downloads in `dir` with their current size. The size comes from opening each file:
+/// directory listings report it lazily while a browser is still writing.
+pub fn scan_downloads(dir: &Path) -> Vec<Part> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let file = e.file_name();
+        let Some(name) = file.to_str().and_then(part_name) else { continue };
+        if let Ok(m) = std::fs::metadata(e.path()) {
+            out.push(Part { name: name.to_string(), size: m.len() });
+        }
+    }
+    out
+}
+
+/// Posts `WM_APP_DOWNLOAD` when files are created, renamed or resized in `dir`. The thread sleeps
+/// in the kernel between changes; a burst is collapsed to one message per second.
+pub fn spawn_downloads(hwnd: HANDLE, dir: PathBuf) {
+    let _ = std::thread::Builder::new().name("downloads".into()).stack_size(256 << 10).spawn(move || unsafe {
+        let Some(path) = dir.to_str() else { return };
+        let w = wide(path);
+        let h = FindFirstChangeNotificationW(w.as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE);
+        if h == 0 || h == -1 {
+            return; // folder missing
+        }
+        // WAIT_OBJECT_0 is 0; anything else (failure) ends the watch.
+        while WaitForSingleObject(h, INFINITE) == 0 {
+            PostMessageW(hwnd, WM_APP_DOWNLOAD, 0, 0);
+            // Re-arm first, then sleep: changes during the pause keep the handle signalled.
+            FindNextChangeNotification(h);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        FindCloseChangeNotification(h);
+    });
+}
+
+// -------------------------------------------------------------------- Wi-Fi
+fn read_link() -> Link {
+    let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else { return Link::Down };
+    if !profile.IsWlanConnectionProfile().unwrap_or(false) {
+        return Link::Other;
+    }
+    let ssid = profile
+        .WlanConnectionProfileDetails()
+        .and_then(|d| d.GetConnectedSsid())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    if ssid.is_empty() {
+        return Link::Other;
+    }
+    let bps = profile.NetworkAdapter().and_then(|a| a.OutboundMaxBitsPerSecond()).unwrap_or(0);
+    Link::Wifi { ssid, mbps: (bps / 1_000_000).min(u32::MAX as u64) as u32 }
+}
+
+/// Keeps the default connection's state current and posts `WM_APP_WIFI` when Windows reports a
+/// network status change. The event runs on the thread pool; this thread only keeps the
+/// registration alive.
+pub fn spawn_wifi(hwnd: HANDLE) -> Arc<Mutex<Link>> {
+    let shared = Arc::new(Mutex::new(Link::Down));
+    let out = shared.clone();
+    let _ = std::thread::Builder::new().name("wifi".into()).stack_size(256 << 10).spawn(move || {
+        co_init();
+        let publish = move || {
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = read_link();
+            unsafe { PostMessageW(hwnd, WM_APP_WIFI, 0, 0) };
+        };
+        let handler = NetworkStatusChangedEventHandler::new({
+            let publish = publish.clone();
+            move |_| {
+                publish();
+                Ok(())
+            }
+        });
+        if NetworkInformation::NetworkStatusChanged(&handler).is_err() {
+            return;
+        }
+        publish(); // initial state, announced to nobody
+        loop {
+            std::thread::park();
         }
     });
     shared

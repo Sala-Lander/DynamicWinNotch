@@ -46,6 +46,29 @@ fn echo(h: HANDLE, dest: u32) -> Option<u32> {
     (n > 0 && status == 0).then_some(rtt)
 }
 
+/// One-shot latency check for the Wi-Fi peek: up to four echoes 1.5 s apart (a fresh link needs a
+/// moment before DNS and the first hop answer), then the thread ends. The result is stored as
+/// `(id, ms)` and `msg` is posted to `hwnd`.
+pub fn probe(hwnd: HANDLE, host: String, id: u64, out: Arc<std::sync::Mutex<Option<(u64, u32)>>>, msg: u32) {
+    let _ = std::thread::Builder::new().name("probe".into()).stack_size(256 << 10).spawn(move || {
+        let h = unsafe { IcmpCreateFile() };
+        if h == 0 || h == -1 {
+            return;
+        }
+        for attempt in 0..4 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            if let Some(ms) = resolve(&host).and_then(|d| echo(h, d)) {
+                *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, ms));
+                unsafe { PostMessageW(hwnd, msg, 0, 0) };
+                break;
+            }
+        }
+        unsafe { IcmpCloseHandle(h) };
+    });
+}
+
 impl Pinger {
     pub fn new() -> Self {
         Self { rtt: Arc::new(AtomicU32::new(NONE)), gen: Arc::new(AtomicU64::new(0)), host: String::new(), on: false }

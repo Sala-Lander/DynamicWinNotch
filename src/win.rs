@@ -2,6 +2,7 @@
 //! thread-local event queue the window procedure feeds, the tray icon / menu and autostart.
 
 use crate::ffi::*;
+use crate::convert;
 use crate::launcher::{self, Hotkey};
 use crate::layout::{WIN_H, WIN_W};
 use std::cell::RefCell;
@@ -23,6 +24,10 @@ pub const WM_APP_PRIVACY: u32 = WM_APP + 6;
 pub const WM_APP_BT: u32 = WM_APP + 7;
 /// The launcher's index worker has new data (apps scanned / file hits ready).
 pub const WM_APP_LAUNCH: u32 = WM_APP + 8;
+/// Something changed in the watched downloads folder.
+pub const WM_APP_DOWNLOAD: u32 = WM_APP + 9;
+/// The default network connection changed, or a latency probe finished.
+pub const WM_APP_WIFI: u32 = WM_APP + 10;
 pub const TIMER_ID: usize = 1;
 const HOTKEY_ID: i32 = 1;
 const LAUNCHER_HOTKEY_ID: i32 = 2;
@@ -63,10 +68,16 @@ pub enum Ev {
     TaskbarCreated,
     /// Charger plugged / unplugged or the battery level changed.
     Power,
+    /// The downloads folder changed.
+    Download,
+    /// The network connection changed or a latency probe finished.
+    Wifi,
     /// A character typed while the clipboard search box has focus.
     Char(char),
     /// A control key relevant to text entry: VK_BACK, VK_ESCAPE or VK_RETURN.
     Key(usize),
+    /// Enter, C or O pressed while Ctrl is held (the launcher's file shortcuts).
+    CtrlKey(launcher::CtrlKey),
     /// The window lost keyboard focus (e.g. the user alt-tabbed away): stop "typing".
     LostFocus,
     /// A fresh toast notification, if notification-listener access was granted.
@@ -782,7 +793,19 @@ unsafe extern "system" fn wndproc(hwnd: HANDLE, msg: u32, wp: usize, lp: isize) 
             0
         }
         WM_KEYDOWN => {
-            if matches!(wp, VK_BACK | VK_ESCAPE | VK_RETURN | VK_TAB | VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END) {
+            let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+            let chord = match wp {
+                VK_RETURN => Some(launcher::CtrlKey::Enter),
+                VK_KEY_C => Some(launcher::CtrlKey::C),
+                VK_KEY_O => Some(launcher::CtrlKey::O),
+                _ => None,
+            };
+            if let (true, Some(k)) = (ctrl, chord) {
+                push(Ev::CtrlKey(k));
+            } else if matches!(
+                wp,
+                VK_BACK | VK_ESCAPE | VK_RETURN | VK_TAB | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END
+            ) {
                 push(Ev::Key(wp));
             }
             0
@@ -805,6 +828,14 @@ unsafe extern "system" fn wndproc(hwnd: HANDLE, msg: u32, wp: usize, lp: isize) 
         }
         WM_APP_BT => {
             push(Ev::Bluetooth);
+            0
+        }
+        WM_APP_DOWNLOAD => {
+            push(Ev::Download);
+            0
+        }
+        WM_APP_WIFI => {
+            push(Ev::Wifi);
             0
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
@@ -896,25 +927,46 @@ pub fn open_in_editor(path: &std::path::Path) {
     }
 }
 
-static LOGGED_OK: AtomicBool = AtomicBool::new(false);
-static LOGGED_FAIL: AtomicBool = AtomicBool::new(false);
+/// Run a `cmd.<name>` shortcut: a file, a URI, or a program with arguments. The whole text is
+/// tried first (a path with spaces and no quotes), then split into program and arguments.
+pub fn run_shortcut(target: &str) {
+    let open = wide("open");
+    let started = |file: &str, args: &str| unsafe {
+        let params = wide(args);
+        let p = if args.is_empty() { null() } else { params.as_ptr() };
+        ShellExecuteW(0, open.as_ptr(), wide(file).as_ptr(), p, null(), SW_SHOWNORMAL) > 32
+    };
+    if !started(target.trim(), "") {
+        let (file, args) = launcher::split_command(target);
+        started(file, args);
+    }
+}
 
-/// Append one line to `%APPDATA%\NotchIsland\launcher.log`, at most once per `flag` per run (the
-/// first index answer and the first failure are all that is needed to see what the index does).
-fn launcher_log(flag: &AtomicBool, msg: &str) {
-    if flag.swap(true, Ordering::Relaxed) {
+/// Seconds the local time is ahead of UTC right now (daylight saving included).
+pub fn local_utc_offset() -> i64 {
+    unsafe {
+        let mut tz: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        let id = GetTimeZoneInformation(&mut tz);
+        let bias = tz.Bias + if id == TIME_ZONE_ID_DAYLIGHT { tz.DaylightBias } else { tz.StandardBias };
+        -(bias as i64) * 60
+    }
+}
+
+/// Show a file in Explorer with it selected.
+pub fn reveal_in_folder(path: &str) {
+    if path.contains('"') {
         return;
     }
-    let Ok(appdata) = std::env::var("APPDATA") else { return };
-    let dir = std::path::Path::new(&appdata).join("NotchIsland");
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("launcher.log");
-    if std::fs::metadata(&path).map(|m| m.len() > 64 * 1024).unwrap_or(false) {
-        let _ = std::fs::remove_file(&path);
+    let args = wide(&format!("/select,\"{path}\""));
+    unsafe {
+        ShellExecuteW(0, wide("open").as_ptr(), wide("explorer.exe").as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL);
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        use std::io::Write;
-        let _ = writeln!(f, "{msg}");
+}
+
+/// Windows' own "Open with" chooser for a file.
+pub fn open_with(path: &str) {
+    unsafe {
+        ShellExecuteW(0, wide("openas").as_ptr(), wide(path).as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
 }
 
@@ -955,6 +1007,181 @@ pub fn restore_focus(prev: HANDLE) {
             SetForegroundWindow(prev);
         }
     }
+}
+
+// ------------------------------------------------------------ window switcher
+/// Is this a window Alt+Tab would list? Visible, not cloaked (a suspended UWP window or one on
+/// another virtual desktop), not a tool window and not owned by another window, with a title.
+unsafe fn switchable(hwnd: HANDLE, skip: HANDLE) -> Option<launcher::WindowEntry> {
+    if hwnd == skip || IsWindowVisible(hwnd) == 0 {
+        return None;
+    }
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    let app_window = ex & WS_EX_APPWINDOW != 0;
+    if !app_window && (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 || GetWindow(hwnd, GW_OWNER) != 0) {
+        return None;
+    }
+    let mut cloaked = 0u32;
+    if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, 4) == 0 && cloaked != 0 {
+        return None;
+    }
+    let mut buf = [0u16; 256];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    Some(launcher::WindowEntry { hwnd, title, app: process_name(hwnd) })
+}
+
+/// Display name of the program that owns the window ("Chrome"); empty when it cannot be read or
+/// when the owner is the UWP frame host, whose name says nothing about the app inside.
+unsafe fn process_name(hwnd: HANDLE) -> String {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if process == 0 {
+        return String::new();
+    }
+    let mut buf = [0u16; 520];
+    let mut len = buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len);
+    CloseHandle(process);
+    if ok == 0 {
+        return String::new();
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    let name = crate::util::friendly_app(launcher::file_name(&path));
+    if name.eq_ignore_ascii_case("applicationframehost") {
+        String::new()
+    } else {
+        name
+    }
+}
+
+struct WindowScan {
+    skip: HANDLE,
+    found: Vec<launcher::WindowEntry>,
+}
+
+unsafe extern "system" fn collect_window(hwnd: HANDLE, lparam: isize) -> i32 {
+    let scan = &mut *(lparam as *mut WindowScan);
+    if let Some(w) = switchable(hwnd, scan.skip) {
+        scan.found.push(w);
+    }
+    1
+}
+
+/// The top-level windows the switcher offers, front to back. `skip` is the island's own window.
+pub fn list_windows(skip: HANDLE) -> Vec<launcher::WindowEntry> {
+    let mut scan = WindowScan { skip, found: Vec::new() };
+    unsafe { EnumWindows(collect_window, &mut scan as *mut WindowScan as isize) };
+    scan.found
+}
+
+/// Bring a window to the front, restoring it first when it is minimised. Called while the island
+/// still owns the foreground (the launcher has the keyboard), which is what lets Windows allow it.
+pub fn focus_window(hwnd: HANDLE) {
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return;
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd);
+    }
+}
+
+// ------------------------------------------------------------------- rates
+const ECB_HOST: &str = "www.ecb.europa.eu";
+const ECB_PATH: &str = "/stats/eurofxref/eurofxref-daily.xml";
+/// The daily feed is about 2 KB; anything far bigger is not it.
+const HTTP_MAX_BODY: usize = 256 * 1024;
+
+/// A WinHTTP handle, closed on drop.
+struct Inet(HANDLE);
+
+impl Inet {
+    fn new(h: HANDLE) -> Option<Inet> {
+        (h != 0).then_some(Inet(h))
+    }
+}
+
+impl Drop for Inet {
+    fn drop(&mut self) {
+        unsafe { WinHttpCloseHandle(self.0) };
+    }
+}
+
+/// GET `https://host/path` through the system's proxy settings. `None` on any failure, a status
+/// other than 200, or a body over `HTTP_MAX_BODY`.
+fn https_get(host: &str, path: &str) -> Option<Vec<u8>> {
+    unsafe {
+        let session = Inet::new(WinHttpOpen(wide("NotchIsland").as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0))?;
+        WinHttpSetTimeouts(session.0, 3000, 4000, 4000, 6000);
+        let conn = Inet::new(WinHttpConnect(session.0, wide(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
+        let req = Inet::new(WinHttpOpenRequest(
+            conn.0,
+            wide("GET").as_ptr(),
+            wide(path).as_ptr(),
+            null(),
+            null(),
+            null(),
+            WINHTTP_FLAG_SECURE,
+        ))?;
+        if WinHttpSendRequest(req.0, null(), 0, null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(req.0, null_mut()) == 0 {
+            return None;
+        }
+        let mut status = 0u32;
+        let mut len = 4u32;
+        let ok = WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            null(),
+            &mut status as *mut u32 as *mut c_void,
+            &mut len,
+            null_mut(),
+        );
+        if ok == 0 || status != 200 {
+            return None;
+        }
+        let mut body = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            let mut got = 0u32;
+            if WinHttpReadData(req.0, chunk.as_mut_ptr() as *mut c_void, chunk.len() as u32, &mut got) == 0 {
+                return None;
+            }
+            if got == 0 {
+                return Some(body);
+            }
+            body.extend_from_slice(&chunk[..got as usize]);
+            if body.len() > HTTP_MAX_BODY {
+                return None;
+            }
+        }
+    }
+}
+
+/// Download the ECB daily rates on a short-lived thread, cache them on success and tell the UI
+/// thread either way. Nothing runs between fetches.
+pub fn spawn_rates_fetch(hwnd: HANDLE, shared: Arc<Mutex<launcher::Shared>>, cache: Option<std::path::PathBuf>) {
+    let _ = std::thread::Builder::new().name("rates-fetch".into()).stack_size(256 * 1024).spawn(move || {
+        let parsed = https_get(ECB_HOST, ECB_PATH).and_then(|b| convert::Rates::parse_ecb(&String::from_utf8_lossy(&b)));
+        let reply = match parsed {
+            Some(rates) => {
+                if let Some(path) = &cache {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    convert::save(path, &rates, now);
+                }
+                convert::RatesReply::Fresh(rates)
+            }
+            None => convert::RatesReply::Failed,
+        };
+        shared.lock().unwrap_or_else(|e| e.into_inner()).rates = Some(reply);
+        unsafe { PostMessageW(hwnd, WM_APP_LAUNCH, 0, 0) };
+    });
 }
 
 // ------------------------------------------------------------------ autostart
@@ -1333,13 +1560,27 @@ pub enum IndexReq {
     Scan,
     /// Files whose name contains every word of the text; the number identifies the request.
     Files(u64, String),
+    /// Which of these recently used files still exist (a stat on a dead network share can stall,
+    /// which the UI thread must never do).
+    Recent(Vec<String>),
 }
 
-fn absorb(req: IndexReq, scan: &mut bool, files: &mut Option<(u64, String)>) {
-    match req {
-        IndexReq::Scan => *scan = true,
-        // Only the newest text matters: it was typed over the older ones.
-        IndexReq::Files(gen, q) => *files = Some((gen, q)),
+/// What the worker has been asked for since it last looked.
+#[derive(Default)]
+struct Pending {
+    scan: bool,
+    files: Option<(u64, String)>,
+    recent: Option<Vec<String>>,
+}
+
+impl Pending {
+    fn absorb(&mut self, req: IndexReq) {
+        match req {
+            IndexReq::Scan => self.scan = true,
+            // Only the newest text matters: it was typed over the older ones.
+            IndexReq::Files(gen, q) => self.files = Some((gen, q)),
+            IndexReq::Recent(list) => self.recent = Some(list),
+        }
     }
 }
 
@@ -1349,10 +1590,16 @@ pub fn spawn_index_worker(hwnd: HANDLE, shared: Arc<Mutex<launcher::Shared>>) ->
     let _ = std::thread::Builder::new().name("launcher-index".into()).stack_size(1024 * 1024).spawn(move || {
         unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) };
         while let Ok(first) = rx.recv() {
-            let (mut scan, mut files) = (false, None);
-            absorb(first, &mut scan, &mut files);
+            let mut pending = Pending::default();
+            pending.absorb(first);
             while let Ok(more) = rx.try_recv() {
-                absorb(more, &mut scan, &mut files);
+                pending.absorb(more);
+            }
+            let Pending { scan, files, recent } = pending;
+            if let Some(list) = recent {
+                let (alive, gone): (Vec<String>, Vec<String>) = list.into_iter().partition(|p| std::path::Path::new(p).exists());
+                shared.lock().unwrap_or_else(|e| e.into_inner()).recent = Some((alive, gone));
+                unsafe { PostMessageW(hwnd, WM_APP_LAUNCH, 0, 0) };
             }
             if scan {
                 let appdata = std::env::var("APPDATA").ok();
@@ -1394,32 +1641,26 @@ pub fn spawn_index_worker(hwnd: HANDLE, shared: Arc<Mutex<launcher::Shared>>) ->
 const SQL_ORDER: [usize; 3] = [1, 2, 0];
 const INDEX_VARIANTS: usize = DIALECTS.len() * SQL_ORDER.len();
 
-/// File hits from the Windows Search index, trying plainer SQL until one is accepted. Failures
-/// of the whole ladder are written to `launcher.log` (once per run).
+/// File hits from the Windows Search index, trying plainer SQL until one is accepted.
 fn index_files(q: &str) -> Vec<String> {
-    // The hand-written OLE DB route is rejected by this provider (see `launcher.log`); once it has
-    // failed in full, later queries go straight to PowerShell + System.Data.OleDb.
+    // The hand-written OLE DB route is rejected by this provider; once it has failed in full,
+    // later queries go straight to PowerShell + System.Data.OleDb.
     if OLEDB_DEAD.load(Ordering::Relaxed) {
         return index_files_ps(q);
     }
     let start = INDEX_VARIANT.load(Ordering::Relaxed).min(INDEX_VARIANTS - 1);
-    let mut fails = String::new();
     for k in 0..INDEX_VARIANTS {
         let v = (start + k) % INDEX_VARIANTS;
         let level = SQL_ORDER[v % SQL_ORDER.len()];
-        let (generic, dialect) = DIALECTS[v / SQL_ORDER.len()];
+        let (_, dialect) = DIALECTS[v / SQL_ORDER.len()];
         let Some(sql) = launcher::files_sql_level(q, launcher::FILE_FETCH, level) else { return Vec::new() };
         let mut why = String::new();
         let rows = unsafe { search_index(&sql, dialect, launcher::FILE_FETCH, &mut why) };
         if why.is_empty() {
             INDEX_VARIANT.store(v, Ordering::Relaxed);
-            let rows = launcher::drop_appdata(rows);
-            launcher_log(&LOGGED_OK, &format!("Windows Search index answered with variant {v} (SQL level {level}, {generic}): {} rows for {q:?}", rows.len()));
-            return rows;
+            return launcher::drop_appdata(rows);
         }
-        fails.push_str(&format!("variant {v} (SQL level {level}, {generic}): {why}\n"));
     }
-    launcher_log(&LOGGED_FAIL, &format!("OLE DB route failed with every variant, switching to PowerShell:\n{fails}"));
     OLEDB_DEAD.store(true, Ordering::Relaxed);
     index_files_ps(q)
 }
@@ -1429,11 +1670,10 @@ fn index_files(q: &str) -> Vec<String> {
 static OLEDB_DEAD: AtomicBool = AtomicBool::new(true);
 /// The SQL level the last successful PowerShell query used (the next one starts there).
 static PS_LEVEL: AtomicUsize = AtomicUsize::new(0);
-static LOGGED_PS: AtomicBool = AtomicBool::new(false);
 
 /// The same index query through Windows PowerShell's `System.Data.OleDb` (the documented
 /// `Search.CollatorDSO` provider). Slower to start (a few hundred ms) than an in-process query
-/// would be, but it runs on the worker thread only, with no window, and gives a readable error.
+/// would be, but it runs on the worker thread only, with no window.
 fn index_files_ps(q: &str) -> Vec<String> {
     use std::io::Read;
     use std::os::windows::process::CommandExt;
@@ -1443,7 +1683,6 @@ fn index_files_ps(q: &str) -> Vec<String> {
         $c=New-Object System.Data.OleDb.OleDbConnection \"Provider=Search.CollatorDSO;Extended Properties='Application=Windows'\"; \
         $c.Open(); $m=$c.CreateCommand(); $m.CommandText=$env:NOTCH_SQL; $r=$m.ExecuteReader(); \
         while($r.Read()){ $r.GetString(0) }; $c.Close()";
-    let mut last_err = String::new();
     let first = PS_LEVEL.load(Ordering::Relaxed).min(2);
     for k in 0..launcher::SQL_LEVELS {
         let level = (first + k) % launcher::SQL_LEVELS;
@@ -1454,15 +1693,9 @@ fn index_files_ps(q: &str) -> Vec<String> {
             .creation_flags(NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn();
-        let mut child = match child {
-            Ok(c) => c,
-            Err(e) => {
-                last_err = format!("could not start powershell.exe: {e}");
-                break;
-            }
-        };
+        let Ok(mut child) = child else { break };
         // Wait at most 4 s: the result is a convenience, never worth a stuck worker.
         let t0 = std::time::Instant::now();
         let status = loop {
@@ -1476,12 +1709,9 @@ fn index_files_ps(q: &str) -> Vec<String> {
                 }
             }
         };
-        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut out = Vec::new();
         if let Some(mut o) = child.stdout.take() {
             let _ = o.read_to_end(&mut out);
-        }
-        if let Some(mut e) = child.stderr.take() {
-            let _ = e.read_to_end(&mut err);
         }
         match status {
             Some(st) if st.success() => {
@@ -1489,17 +1719,12 @@ fn index_files_ps(q: &str) -> Vec<String> {
                 let rows: Vec<String> = text.lines().map(|l| l.trim_start_matches('\u{feff}').trim().to_string()).filter(|l| !l.is_empty()).collect();
                 let rows = launcher::drop_appdata(rows);
                 PS_LEVEL.store(level, Ordering::Relaxed);
-                launcher_log(&LOGGED_PS, &format!("PowerShell index query ok (SQL level {level}): {} rows for {q:?}", rows.len()));
                 return rows;
             }
-            Some(_) => {
-                let e = String::from_utf8_lossy(&err);
-                last_err = format!("SQL level {level}: {}", e.trim().chars().take(400).collect::<String>());
-            }
-            None => last_err = format!("SQL level {level}: timed out after 4 s"),
+            // Rejected SQL or a timeout: the next, plainer spelling gets its turn.
+            _ => {}
         }
     }
-    launcher_log(&LOGGED_PS, &format!("PowerShell index query failed: {last_err}"));
     Vec::new()
 }
 

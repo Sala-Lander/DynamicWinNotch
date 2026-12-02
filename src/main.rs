@@ -5,9 +5,12 @@
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod activity;
 mod app;
 mod clip;
 mod config;
+mod convert;
+mod emoji;
 mod detect;
 mod devices;
 mod ffi;
@@ -25,8 +28,10 @@ mod shelf;
 mod sound;
 mod spring;
 mod sys;
+mod tasks;
 mod timer;
 mod ui;
+mod usage;
 mod util;
 mod walk;
 mod win;

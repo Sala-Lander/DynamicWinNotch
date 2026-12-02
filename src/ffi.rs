@@ -690,7 +690,15 @@ extern "system" {
 extern "system" {
     pub fn CreateEventW(attrs: *const c_void, manual_reset: i32, initial: i32, name: *const u16) -> HANDLE;
     pub fn WaitForMultipleObjects(count: u32, handles: *const HANDLE, wait_all: i32, ms: u32) -> u32;
+    pub fn WaitForSingleObject(handle: HANDLE, ms: u32) -> u32;
+    pub fn FindFirstChangeNotificationW(path: *const u16, watch_subtree: i32, filter: u32) -> HANDLE;
+    pub fn FindNextChangeNotification(handle: HANDLE) -> i32;
+    pub fn FindCloseChangeNotification(handle: HANDLE) -> i32;
 }
+
+pub const FILE_NOTIFY_CHANGE_FILE_NAME: u32 = 0x1;
+pub const FILE_NOTIFY_CHANGE_SIZE: u32 = 0x8;
+pub const INFINITE: u32 = 0xFFFF_FFFF;
 
 // Brightness peek: power-setting notification for the current monitor brightness.
 pub const PBT_POWERSETTINGCHANGE: usize = 0x8013;
@@ -853,6 +861,24 @@ extern "system" {
 extern "system" {
     }
 
+/// `TIME_ZONE_INFORMATION`: biases are minutes west of UTC.
+#[repr(C)]
+pub struct TIME_ZONE_INFORMATION {
+    pub Bias: i32,
+    pub StandardName: [u16; 32],
+    pub StandardDate: [u16; 8],
+    pub StandardBias: i32,
+    pub DaylightName: [u16; 32],
+    pub DaylightDate: [u16; 8],
+    pub DaylightBias: i32,
+}
+pub const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn GetTimeZoneInformation(info: *mut TIME_ZONE_INFORMATION) -> u32;
+}
+
 pub const GMEM_MOVEABLE: u32 = 0x0002;
 pub const GMEM_ZEROINIT: u32 = 0x0040;
 
@@ -877,10 +903,14 @@ pub const VK_PRIOR: usize = 0x21; // Page Up
 pub const VK_NEXT: usize = 0x22; // Page Down
 pub const VK_END: usize = 0x23;
 pub const VK_HOME: usize = 0x24;
+pub const VK_LEFT: usize = 0x25;
 pub const VK_UP: usize = 0x26;
+pub const VK_RIGHT: usize = 0x27;
 pub const VK_DOWN: usize = 0x28;
 pub const VK_CONTROL: u16 = 0x11;
 pub const VK_V: u16 = 0x56;
+pub const VK_KEY_C: usize = 0x43;
+pub const VK_KEY_O: usize = 0x4F;
 pub const INPUT_KEYBOARD: u32 = 1;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
 pub const CLSCTX_INPROC_SERVER: u32 = 1;
@@ -918,6 +948,78 @@ extern "system" {
 extern "system" {
     pub fn CoUninitialize();
     pub fn CoCreateInstance(clsid: *const GUID, outer: *mut c_void, ctx: u32, iid: *const GUID, out: *mut *mut c_void) -> i32;
+}
+
+// ------------------------------------------------------- window switcher / HTTP
+pub const GW_OWNER: u32 = 4;
+pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+pub const SW_RESTORE: i32 = 9;
+pub const DWMWA_CLOAKED: u32 = 14;
+pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+pub type WNDENUMPROC = unsafe extern "system" fn(hwnd: HANDLE, lparam: isize) -> i32;
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn EnumWindows(proc_: WNDENUMPROC, lparam: isize) -> i32;
+    pub fn IsWindowVisible(hwnd: HANDLE) -> i32;
+    pub fn IsIconic(hwnd: HANDLE) -> i32;
+    pub fn GetWindow(hwnd: HANDLE, cmd: u32) -> HANDLE;
+    pub fn GetWindowTextW(hwnd: HANDLE, text: *mut u16, max: i32) -> i32;
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    pub fn DwmGetWindowAttribute(hwnd: HANDLE, attr: u32, value: *mut c_void, size: u32) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn OpenProcess(access: u32, inherit: i32, pid: u32) -> HANDLE;
+    pub fn QueryFullProcessImageNameW(process: HANDLE, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+    pub fn CloseHandle(h: HANDLE) -> i32;
+}
+
+pub const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
+pub const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+pub const INTERNET_DEFAULT_HTTPS_PORT: u16 = 443;
+pub const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+pub const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
+
+#[link(name = "winhttp")]
+extern "system" {
+    pub fn WinHttpOpen(agent: *const u16, access_type: u32, proxy: *const u16, bypass: *const u16, flags: u32) -> HANDLE;
+    pub fn WinHttpSetTimeouts(h: HANDLE, resolve_ms: i32, connect_ms: i32, send_ms: i32, receive_ms: i32) -> i32;
+    pub fn WinHttpConnect(session: HANDLE, server: *const u16, port: u16, reserved: u32) -> HANDLE;
+    pub fn WinHttpOpenRequest(
+        connect: HANDLE,
+        verb: *const u16,
+        object: *const u16,
+        version: *const u16,
+        referrer: *const u16,
+        accept: *const *const u16,
+        flags: u32,
+    ) -> HANDLE;
+    pub fn WinHttpSendRequest(
+        request: HANDLE,
+        headers: *const u16,
+        headers_len: u32,
+        optional: *const c_void,
+        optional_len: u32,
+        total_len: u32,
+        context: usize,
+    ) -> i32;
+    pub fn WinHttpReceiveResponse(request: HANDLE, reserved: *mut c_void) -> i32;
+    pub fn WinHttpQueryHeaders(
+        request: HANDLE,
+        info_level: u32,
+        name: *const u16,
+        buffer: *mut c_void,
+        buffer_len: *mut u32,
+        index: *mut u32,
+    ) -> i32;
+    pub fn WinHttpReadData(request: HANDLE, buffer: *mut c_void, to_read: u32, read: *mut u32) -> i32;
+    pub fn WinHttpCloseHandle(h: HANDLE) -> i32;
 }
 
 #[cfg(test)]

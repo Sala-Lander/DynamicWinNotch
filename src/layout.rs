@@ -45,14 +45,15 @@ pub enum Tab {
     Clipboard,
     System,
     Timer,
+    Tasks,
     Shelf,
     Settings,
 }
 
-pub const TAB_COUNT: usize = 6;
+pub const TAB_COUNT: usize = 7;
 
 impl Tab {
-    pub const ALL: [Tab; TAB_COUNT] = [Tab::Media, Tab::Clipboard, Tab::System, Tab::Timer, Tab::Shelf, Tab::Settings];
+    pub const ALL: [Tab; TAB_COUNT] = [Tab::Media, Tab::Clipboard, Tab::System, Tab::Timer, Tab::Tasks, Tab::Shelf, Tab::Settings];
 
     pub fn index(self) -> usize {
         self as usize
@@ -66,6 +67,7 @@ impl Tab {
             Tab::Clipboard => "Clipboard",
             Tab::System => "System",
             Tab::Timer => "Timer",
+            Tab::Tasks => "Tasks",
             Tab::Shelf => "Shelf",
             Tab::Settings => "Settings",
         }
@@ -83,6 +85,7 @@ impl Tab {
             "clipboard" | "clip" => Some(Tab::Clipboard),
             "system" | "sys" => Some(Tab::System),
             "timer" => Some(Tab::Timer),
+            "tasks" | "task" | "todo" => Some(Tab::Tasks),
             "shelf" => Some(Tab::Shelf),
             "settings" | "prefs" => Some(Tab::Settings),
             _ => None,
@@ -186,7 +189,7 @@ pub fn settings_ctl_right(content: Rect) -> f32 {
 
 pub fn geo(style: Style) -> Geo {
     let p = pill_rect(style, EXPANDED.0, EXPANDED.1);
-    let (tab_w, gap) = (50.0, 2.0);
+    let (tab_w, gap) = (44.0, 2.0);
     let x0 = p.x + 80.0;
     let ty = p.y + 10.0;
     let mut tabs = [Rect::default(); TAB_COUNT];
@@ -270,9 +273,16 @@ pub enum Hit {
     TimerToggle,
     TimerPlus,
     TimerReset,
-    /// Clipboard search box.
+    /// Clipboard search box, or the add field of the Tasks tab.
     Search,
+    /// Task row `i` (a click ticks it).
+    TaskRow(usize),
+    /// The remove button of task row `i`.
+    TaskX(usize),
 }
+
+/// Width of the remove button at the right end of a task row.
+pub const TASK_X_W: f32 = 26.0;
 
 /// `scroll` is the clipboard / settings-list scroll position in rows (fractional while
 /// animating); `page` says what the Settings tab currently shows.
@@ -287,7 +297,7 @@ pub fn hit_test(g: &Geo, tab: Tab, x: f32, y: f32, scroll: f32, rows: usize, pag
     if matches!(tab, Tab::Clipboard | Tab::Timer) && g.clear.contains(x, y) {
         return Hit::Clear;
     }
-    if tab == Tab::Shelf && rows > 0 && g.clear.contains(x, y) {
+    if matches!(tab, Tab::Shelf | Tab::Tasks) && rows > 0 && g.clear.contains(x, y) {
         return Hit::Clear;
     }
     if tab == Tab::Settings && page.cat.is_some() && g.clear.contains(x, y) {
@@ -354,6 +364,19 @@ pub fn hit_test(g: &Geo, tab: Tab, x: f32, y: f32, scroll: f32, rows: usize, pag
             Some(shelf::TileHit::Remove(i)) => return Hit::TileX(i),
             None => {}
         },
+        Tab::Tasks => {
+            if g.search.inflate(2.0).contains(x, y) {
+                return Hit::Search;
+            }
+            let list_y = g.content.y + CLIP_LIST_OFFSET;
+            if y >= list_y && x >= g.content.x && x < g.content.right() {
+                let idx = (scroll + (y - list_y) / ROW_H).floor();
+                if idx >= 0.0 && (idx as usize) < rows {
+                    let i = idx as usize;
+                    return if x >= g.content.right() - TASK_X_W { Hit::TaskX(i) } else { Hit::TaskRow(i) };
+                }
+            }
+        }
         Tab::System => {}
     }
     Hit::Body
@@ -412,6 +435,26 @@ mod tests {
         assert_eq!(hit_test(&g, Tab::Clipboard, g.clear.cx(), g.clear.cy(), 0.0, 3, &home()), Hit::Clear);
         assert_eq!(hit_test(&g, Tab::Timer, g.clear.cx(), g.clear.cy(), 0.0, 3, &home()), Hit::Clear);
         assert_eq!(hit_test(&g, Tab::Media, g.clear.cx(), g.clear.cy(), 0.0, 3, &home()), Hit::Body);
+    }
+
+    #[test]
+    fn task_rows_split_into_tick_and_remove() {
+        let g = geo(Style::Notch);
+        let y0 = g.content.y + CLIP_LIST_OFFSET + 3.0;
+        let hit = |x: f32, y: f32, scroll: f32, rows: usize| hit_test(&g, Tab::Tasks, x, y, scroll, rows, &home());
+        assert_eq!(hit(g.content.x + 30.0, y0, 0.0, 5), Hit::TaskRow(0));
+        assert_eq!(hit(g.content.x + 30.0, y0 + ROW_H, 0.0, 5), Hit::TaskRow(1));
+        assert_eq!(hit(g.content.x + 30.0, y0, 2.0, 5), Hit::TaskRow(2));
+        assert_eq!(hit(g.content.right() - 5.0, y0, 0.0, 5), Hit::TaskX(0));
+        assert_eq!(hit(g.content.right() - TASK_X_W - 1.0, y0, 0.0, 5), Hit::TaskRow(0));
+        // past the last task, and the add field above the list
+        assert_eq!(hit(g.content.x + 30.0, y0 + ROW_H * 2.0, 0.0, 2), Hit::Body);
+        assert_eq!(hit(g.search.cx(), g.search.cy(), 0.0, 5), Hit::Search);
+        // the header slot clears finished tasks, but only when there are tasks
+        assert_eq!(hit(g.clear.cx(), g.clear.cy(), 0.0, 3), Hit::Clear);
+        assert_eq!(hit(g.clear.cx(), g.clear.cy(), 0.0, 0), Hit::Body);
+        // other tabs ignore the task rows
+        assert_eq!(hit_test(&g, Tab::System, g.content.x + 30.0, y0, 0.0, 5, &home()), Hit::Body);
     }
 
     #[test]
@@ -519,16 +562,19 @@ mod tests {
     }
 
     #[test]
-    fn six_tabs_fit_between_the_header_slot_and_the_pin() {
+    fn all_tabs_fit_between_the_header_slot_and_the_pin() {
         let g = geo(Style::Notch);
-        assert_eq!(g.tabs.len(), 6);
+        assert_eq!(g.tabs.len(), 7);
         assert!(g.tabs[0].x > g.clear.right());
-        assert!(g.tabs[5].right() < g.pin.x);
+        assert!(g.tabs[TAB_COUNT - 1].right() < g.pin.x);
         for w in g.tabs.windows(2) {
             assert!(w[0].right() <= w[1].x);
         }
         assert_eq!(Tab::parse("shelf"), Some(Tab::Shelf));
-        assert_eq!(Tab::Shelf.index(), 4);
+        assert_eq!(Tab::Tasks.index(), 4);
+        assert_eq!(Tab::Shelf.index(), 5);
+        assert_eq!(Tab::parse("Tasks"), Some(Tab::Tasks));
+        assert_eq!(Tab::parse("todo"), Some(Tab::Tasks));
     }
 
     fn home() -> settings::Page {

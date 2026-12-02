@@ -11,7 +11,7 @@
 use crate::clip::{self, ClipCmd, ClipFlags, ClipItem};
 use crate::config::{self, gb, sev, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode};
 use crate::ffi::{
-    PostQuitMessage, HANDLE, VK_BACK, VK_CAPITAL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_TAB, VK_UP,
+    PostQuitMessage, HANDLE, VK_BACK, VK_CAPITAL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
     WM_LBUTTONUP, WM_RBUTTONUP,
 };
 use crate::gfx::{pixmap_from_rgba, Canvas};
@@ -20,6 +20,8 @@ use crate::launcher::{self, Launcher};
 use crate::layout::{
     self, Geo, Hit, Rect, Tab, CLIP_VISIBLE_ROWS, COLLAPSED, EXPANDED, PEEK, TAB_COUNT, TIMER_PRESETS, VISIBLE_ROWS,
 };
+use crate::convert::{self, RateStatus, RatesReply};
+use crate::activity::{self, Device, Downloads, Link, Wifi, WifiEvent};
 use crate::devices::{self, BtEvent, InUse};
 use crate::media::{self, Cmd, MediaView, Msg, Shared};
 use crate::notify;
@@ -29,7 +31,9 @@ use crate::shelf::{self, Added, Item, Shelf};
 use crate::sound::{self, Sound, Sounds};
 use crate::spring::Spring;
 use crate::sys::{self, Sampler};
-use crate::timer::{add_reminder, next_reminder_wake, take_due, Stopwatch, Timer, REMIND_PRESETS};
+use crate::tasks::{self, AlertKind, Tasks};
+use crate::timer::{add_reminder, add_reminder_secs, next_reminder_wake, take_due, Stopwatch, Timer, REMIND_PRESETS};
+use crate::usage::{Kind as UseKind, Usage};
 use crate::ui::{self, LauncherScene, PeekInfo, PeekKind, PowerIcon, Scene, TimerMode, TimerView};
 use crate::util::{clamp01, fmt_bytes, single_line};
 use crate::win::{self, Btn, Ev, Tray, Win};
@@ -142,6 +146,12 @@ pub struct App {
     timer_mode: TimerMode,
     stopwatch: Stopwatch,
     reminders: Vec<u64>,
+    /// Text of reminders set from the launcher, keyed by the moment they fire.
+    reminder_texts: Vec<(u64, String)>,
+    tasks: Tasks,
+    /// The Tasks tab's add field: its text and whether it has the keyboard.
+    task_input: String,
+    task_active: bool,
     last_timer_secs: u64,
     power: Watcher,
     autostart: bool,
@@ -164,6 +174,17 @@ pub struct App {
     lau_apps: Vec<launcher::AppEntry>,
     lau_scanned: Option<Instant>,
     lau_files: Vec<String>,
+    /// Open windows, listed when the launcher opened.
+    lau_windows: Vec<launcher::WindowEntry>,
+    /// Recently used files that still exist (checked on the index worker).
+    lau_recent_files: Vec<String>,
+    /// Launch counts behind the recent lists and the app ranking.
+    usage: Usage,
+    /// Exchange rates and the unix time they were downloaded.
+    lau_rates: Option<(convert::Rates, u64)>,
+    lau_rates_cache_read: bool,
+    lau_rates_loading: bool,
+    lau_rates_failed: Option<u64>,
     lau_shared: Arc<Mutex<launcher::Shared>>,
     /// The index worker; exists only while the launcher is open.
     lau_tx: Option<Sender<win::IndexReq>>,
@@ -184,6 +205,15 @@ pub struct App {
     in_use: InUse,
     bt: Arc<Mutex<Vec<BtEvent>>>,
     last_bt: Option<(BtEvent, Instant)>,
+    downloads: Downloads,
+    /// Next folder rescan while a partial download is being followed.
+    dl_next: Option<Instant>,
+    wifi_link: Arc<Mutex<Link>>,
+    wifi: Wifi,
+    /// The Wi-Fi event whose peek may still receive a latency reading.
+    wifi_shown: Option<WifiEvent>,
+    wifi_probe: Arc<Mutex<Option<(u64, u32)>>>,
+    wifi_probe_id: u64,
     /// Last reported screen brightness (the first report after start-up is only a baseline).
     brightness: Option<u32>,
     /// Caps / Num Lock key pressed: read its new state at this instant.
@@ -231,6 +261,10 @@ impl App {
         devices::spawn_volume(win.hwnd);
         let privacy = devices::spawn_privacy(win.hwnd);
         let bt = devices::spawn_bluetooth(win.hwnd);
+        if let Some(dir) = devices::downloads_dir(&cfg.downloads_dir) {
+            devices::spawn_downloads(win.hwnd, dir);
+        }
+        let wifi_link = devices::spawn_wifi(win.hwnd);
         let (media_tx, media_shared) = media::spawn(win.hwnd, cfg.album_art);
         let clip_flags = ClipFlags::new(cfg.clip_images, cfg.privacy_filter);
         let (clip_tx, clip_rx) = clip::spawn(win.hwnd, clip_flags.clone());
@@ -293,6 +327,10 @@ impl App {
             timer_mode: TimerMode::default(),
             stopwatch: Stopwatch::default(),
             reminders: Vec::new(),
+            reminder_texts: Vec::new(),
+            tasks: load_tasks(),
+            task_input: String::new(),
+            task_active: false,
             last_timer_secs: u64::MAX,
             power: Watcher::new(sys::power_now()),
             autostart: win::autostart_enabled(),
@@ -308,6 +346,13 @@ impl App {
             lau_apps: Vec::new(),
             lau_scanned: None,
             lau_files: Vec::new(),
+            lau_windows: Vec::new(),
+            lau_recent_files: Vec::new(),
+            usage: load_usage(),
+            lau_rates: None,
+            lau_rates_cache_read: false,
+            lau_rates_loading: false,
+            lau_rates_failed: None,
             lau_shared: Arc::new(Mutex::new(launcher::Shared::default())),
             lau_tx: None,
             lau_gen: 0,
@@ -323,6 +368,13 @@ impl App {
             in_use: InUse::default(),
             bt,
             last_bt: None,
+            downloads: Downloads::default(),
+            dl_next: None,
+            wifi_link,
+            wifi: Wifi::default(),
+            wifi_shown: None,
+            wifi_probe: Arc::default(),
+            wifi_probe_id: 0,
             lock_check: None,
             brightness: None,
             game_bar: false,
@@ -486,7 +538,8 @@ impl App {
         self.peek_s.set_target(if want_peek { 1.0 } else { 0.0 });
         self.lau_s.set_target(if self.lau_open { 1.0 } else { 0.0 });
         self.tab_s.set_target(self.tab.index() as f32);
-        let max_scroll = self.filtered_clip().len().saturating_sub(CLIP_VISIBLE_ROWS) as f32;
+        let list_len = if self.tab == Tab::Tasks { self.tasks.len() } else { self.filtered_clip().len() };
+        let max_scroll = list_len.saturating_sub(CLIP_VISIBLE_ROWS) as f32;
         self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
         self.scroll_s.set_target(self.scroll_target);
         let max_s = settings::Page::new(self.settings_cat, &self.cfg).max_scroll();
@@ -567,6 +620,7 @@ impl App {
             Tab::Settings => (self.sscroll_s.pos, 0),
             Tab::Clipboard => (self.scroll_s.pos, self.filtered_clip().len()),
             Tab::Shelf => (self.shelf_s.pos, self.shelf.len()),
+            Tab::Tasks => (self.scroll_s.pos, self.tasks.len()),
             _ => (self.scroll_s.pos, self.clip.len()),
         };
         let page = settings::Page::new(self.settings_cat, &self.cfg);
@@ -619,6 +673,13 @@ impl App {
         if self.tab == Tab::Clipboard {
             self.search_active = false; // leaving the tab drops the search box's keyboard focus
         }
+        if self.tab == Tab::Tasks {
+            self.task_active = false;
+        }
+        // The clipboard list and the task list share one scroll position.
+        if t == Tab::Tasks || self.tab == Tab::Tasks {
+            self.scroll_target = 0.0;
+        }
         self.tab = t;
         if t == Tab::System {
             self.sample_now();
@@ -639,7 +700,10 @@ impl App {
         }
         let quiet = matches!(
             info.kind,
-            PeekKind::Track | PeekKind::Clip | PeekKind::Notification | PeekKind::Bluetooth(_) | PeekKind::Privacy(_)
+            PeekKind::Track | PeekKind::Clip | PeekKind::Notification | PeekKind::Bluetooth(_)
+                | PeekKind::Privacy(_)
+                | PeekKind::Download(_)
+                | PeekKind::Wifi(_)
         );
         if quiet && self.dnd_active() {
             return;
@@ -721,12 +785,83 @@ impl App {
         if !self.cfg.privacy_dot {
             return;
         }
-        if let (Some(app), None) = (&cur.cam, &prev.cam) {
-            let info = PeekInfo::new(PeekKind::Privacy(true), "Camera in use".to_string(), app.clone());
-            self.start_peek(info, PEEK_MS, now);
-        } else if let (Some(app), None) = (&cur.mic, &prev.mic) {
-            let info = PeekInfo::new(PeekKind::Privacy(false), "Microphone in use".to_string(), app.clone());
-            self.start_peek(info, PEEK_MS, now);
+        let pair = |u: &InUse| (u.mic.clone(), u.cam.clone());
+        let (p, c) = (pair(&prev), pair(&cur));
+        let started = activity::privacy_start((p.0.as_deref(), p.1.as_deref()), (c.0.as_deref(), c.1.as_deref()));
+        if let Some((device, app)) = started {
+            let (cam, title) = match device {
+                Device::Camera => (true, "Camera in use"),
+                Device::Microphone => (false, "Microphone in use"),
+            };
+            self.start_peek(PeekInfo::new(PeekKind::Privacy(cam), title.to_string(), app), PEEK_MS, now);
+        }
+    }
+
+    /// Re-reads the downloads folder (a change notification, or the periodic rescan while a
+    /// partial file exists) and peeks when a download starts moving or completes.
+    fn on_downloads(&mut self, now: Instant) {
+        self.dl_next = None;
+        if !self.cfg.download_peek {
+            self.downloads = Downloads::default();
+            return;
+        }
+        let Some(dir) = devices::downloads_dir(&self.cfg.downloads_dir) else { return };
+        let parts = devices::scan_downloads(&dir);
+        let exists = |name: &str| dir.join(name).is_file();
+        let ms = self.clock_ms(now);
+        let events = self.downloads.observe(&parts, ms, &exists);
+        for ev in events {
+            match ev {
+                activity::Event::Progress(p) => {
+                    let (l1, l2) = activity::progress_lines(&p);
+                    if p.fresh {
+                        self.start_peek(PeekInfo::new(PeekKind::Download(false), l1, l2), PEEK_MS, now);
+                    } else if let Some((info, _)) = &mut self.peek {
+                        // Keep a running readout current without extending how long it shows.
+                        if info.kind == PeekKind::Download(false) {
+                            (info.line1, info.line2) = (l1, l2);
+                            self.dirty = true;
+                        }
+                    }
+                }
+                activity::Event::Done { name, size } => {
+                    let (l1, l2) = activity::done_lines(&name, size);
+                    self.start_peek(PeekInfo::new(PeekKind::Download(true), l1, l2), PEEK_MS, now);
+                }
+            }
+        }
+        if !self.downloads.idle() {
+            self.dl_next = Some(now + Duration::from_millis(activity::SCAN_EVERY_MS));
+        }
+    }
+
+    /// The default connection changed, or a latency probe reported.
+    fn on_wifi(&mut self, now: Instant) {
+        let probe = self.wifi_probe.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let (Some((id, ms)), Some(ev @ WifiEvent::Connected { .. })) = (probe, &self.wifi_shown) {
+            if id == self.wifi_probe_id {
+                if let Some((info, _)) = &mut self.peek {
+                    if info.kind == PeekKind::Wifi(true) {
+                        info.line2 = activity::wifi_lines(ev, Some(ms)).1;
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+        let link = self.wifi_link.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let ms = self.clock_ms(now);
+        let Some(ev) = self.wifi.observe(link, ms) else { return };
+        self.wifi_shown = Some(ev.clone());
+        if !self.cfg.wifi_peek {
+            return;
+        }
+        let connected = matches!(ev, WifiEvent::Connected { .. });
+        let (l1, l2) = activity::wifi_lines(&ev, None);
+        self.start_peek(PeekInfo::new(PeekKind::Wifi(connected), l1, l2), PEEK_MS, now);
+        if connected {
+            self.wifi_probe_id += 1;
+            let hwnd = self.win.hwnd;
+            ping::probe(hwnd, self.cfg.ping_host.clone(), self.wifi_probe_id, self.wifi_probe.clone(), win::WM_APP_WIFI);
         }
     }
 
@@ -784,6 +919,9 @@ impl App {
                 self.on_lock_settled(vk, now);
             }
         }
+        if self.dl_next.is_some_and(|t| now >= t) {
+            self.on_downloads(now);
+        }
         if let Some(t) = self.press_until {
             if now >= t {
                 self.press_until = None;
@@ -801,6 +939,7 @@ impl App {
             self.sample_now();
         }
         self.update_timer(now);
+        self.update_tasks(now);
         self.update_launcher_timers(now);
         if let Some(t0) = self.saved_at {
             if now.saturating_duration_since(t0).as_secs_f32() > SAVED_HOLD + SAVED_FADE {
@@ -838,7 +977,22 @@ impl App {
         }
         let due = take_due(&mut self.reminders, t);
         if !due.is_empty() {
-            self.on_reminder_due(due.len(), now);
+            self.on_reminder_due(&due, now);
+        }
+    }
+
+    /// Alerts for tasks that are about to be due or are due now.
+    fn update_tasks(&mut self, now: Instant) {
+        for alert in self.tasks.take_alerts(unix_now()) {
+            let (kind, title) = match alert.kind {
+                AlertKind::Soon => (PeekKind::Task(false), "Task due soon"),
+                AlertKind::Due => (PeekKind::Task(true), "Task due"),
+            };
+            if alert.kind == AlertKind::Due {
+                self.sounds.reminder(now);
+            }
+            self.start_peek(PeekInfo::new(kind, title.to_string(), alert.text), TIMER_PEEK_MS, now);
+            self.dirty = true;
         }
     }
 
@@ -851,9 +1005,22 @@ impl App {
         self.dirty = true;
     }
 
-    fn on_reminder_due(&mut self, count: usize, now: Instant) {
+    fn on_reminder_due(&mut self, due: &[u64], now: Instant) {
         self.sounds.reminder(now);
-        let line2 = if count == 1 { "Reminder".to_string() } else { format!("{count} reminders") };
+        let mut texts = Vec::new();
+        for d in due {
+            if let Some(i) = self.reminder_texts.iter().position(|(t, _)| t == d) {
+                let (_, text) = self.reminder_texts.remove(i);
+                if !text.is_empty() {
+                    texts.push(text);
+                }
+            }
+        }
+        let line2 = match (due.len(), texts.as_slice()) {
+            (1, [only]) => only.clone(),
+            (1, _) => "Reminder".to_string(),
+            (n, _) => format!("{n} reminders"),
+        };
         let info = PeekInfo::new(PeekKind::Timer, "Time's up".to_string(), line2);
         self.start_peek(info, TIMER_PEEK_MS, now);
         self.dirty = true;
@@ -1052,6 +1219,12 @@ impl App {
         if let Some(t0) = self.saved_at {
             consider(t0 + Duration::from_secs_f32(SAVED_HOLD + SAVED_FADE + 0.02));
         }
+        if let Some(at) = self.tasks.next_wake() {
+            consider(now + Duration::from_secs(at.saturating_sub(unix_now())) + Duration::from_millis(30));
+        }
+        if let Some(t) = self.dl_next {
+            consider(t);
+        }
         if let Some(t) = self.lau_query_due {
             consider(t);
         }
@@ -1109,6 +1282,8 @@ impl App {
                 Ev::Power => self.on_power(now),
                 Ev::Char(c) if self.lau_open => self.on_launcher_char(c, now),
                 Ev::Key(vk) if self.lau_open => self.on_launcher_key(vk, now),
+                Ev::CtrlKey(k) if self.lau_open => self.on_launcher_ctrl(k, now),
+                Ev::CtrlKey(_) => {}
                 Ev::Char(c) => self.on_search_char(c),
                 Ev::Key(vk) => self.on_search_key(vk),
                 Ev::LostFocus => {
@@ -1124,6 +1299,8 @@ impl App {
                 Ev::Brightness(pct) => self.on_brightness(pct, now),
                 Ev::Lock(vk) => self.lock_check = Some((vk, now + LOCK_SETTLE)),
                 Ev::Privacy => self.on_privacy(now),
+                Ev::Download => self.on_downloads(now),
+                Ev::Wifi => self.on_wifi(now),
                 Ev::Bluetooth => self.on_bluetooth(now),
                 Ev::DragEnter => self.on_drag_enter(),
                 Ev::DragLeave => {
@@ -1184,6 +1361,33 @@ impl App {
         self.dirty = true;
     }
 
+    /// Save `text` as a text file in the shelf folder and put it on the shelf as a tile.
+    fn save_note(&mut self, text: &str, now: Instant) {
+        let t = unix_now();
+        let saved = config::shelf_dir().and_then(|dir| {
+            std::fs::create_dir_all(&dir).ok()?;
+            let name = shelf::unique_name(&|n| dir.join(n).exists(), &tasks::note_file_name(text, t, win::local_utc_offset()));
+            let path = dir.join(name);
+            std::fs::write(&path, format!("{text}\r\n")).ok()?;
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            Some(Item::new(path.to_str()?, size, false, t, true))
+        });
+        let info = match saved {
+            Some(item) => {
+                if let Added::New(old) = self.shelf.add(item) {
+                    purge(old.into_iter().collect());
+                }
+                save_shelf(&self.shelf);
+                self.shelf_target = shelf::max_scroll(self.shelf.len());
+                self.sounds.ui(Sound::Shelf, now);
+                PeekInfo::new(PeekKind::Clip, "Note saved".to_string(), "on the shelf".to_string())
+            }
+            None => PeekInfo::new(PeekKind::Clip, "Could not save the note".to_string(), "the shelf folder is not writable".to_string()),
+        };
+        self.start_peek(info, PEEK_MS, now);
+        self.dirty = true;
+    }
+
     fn shelf_remove(&mut self, i: usize) {
         if let Some(it) = self.shelf.remove(i) {
             purge(vec![it]);
@@ -1235,6 +1439,10 @@ impl App {
 
     // ---------------------------------------------------------- clip search
     fn on_search_char(&mut self, c: char) {
+        if self.tab == Tab::Tasks {
+            self.on_task_char(c);
+            return;
+        }
         if !self.search_active {
             return;
         }
@@ -1247,6 +1455,10 @@ impl App {
     }
 
     fn on_search_key(&mut self, vk: usize) {
+        if self.tab == Tab::Tasks {
+            self.on_task_key(vk);
+            return;
+        }
         if !self.search_active {
             return;
         }
@@ -1264,6 +1476,50 @@ impl App {
             self.search_active = false;
             self.dirty = true;
         }
+    }
+
+    fn on_task_char(&mut self, c: char) {
+        if self.task_active && self.task_input.chars().count() < tasks::MAX_TEXT_CHARS + 24 {
+            self.task_input.push(c);
+            self.dirty = true;
+        }
+    }
+
+    fn on_task_key(&mut self, vk: usize) {
+        if !self.task_active {
+            return;
+        }
+        match vk {
+            VK_BACK => {
+                self.task_input.pop();
+            }
+            VK_ESCAPE => {
+                self.task_input.clear();
+                self.task_active = false;
+            }
+            VK_RETURN => {
+                let line = std::mem::take(&mut self.task_input);
+                let (text, due) = tasks::parse_task(&line);
+                if !self.add_task(&text, due) {
+                    self.task_input = line; // nothing usable, or the list is full: keep what was typed
+                }
+            }
+            _ => return,
+        }
+        self.dirty = true;
+    }
+
+    /// Add a task from the field or the launcher. False for an empty title or a full list.
+    fn add_task(&mut self, text: &str, due: tasks::Due) -> bool {
+        let now = unix_now();
+        let due = tasks::resolve_due(due, now, win::local_utc_offset());
+        if !self.tasks.add(text, due, now) {
+            return false;
+        }
+        save_tasks(&self.tasks);
+        self.scroll_target = 0.0;
+        self.dirty = true;
+        true
     }
 
     fn on_down(&mut self, btn: Btn, x: f32, y: f32, now: Instant) {
@@ -1291,8 +1547,9 @@ impl App {
         if hit == Hit::None {
             return;
         }
-        if hit != Hit::Search && self.search_active {
-            self.search_active = false; // clicking anything else drops the search box's focus
+        if hit != Hit::Search && (self.search_active || self.task_active) {
+            self.search_active = false; // clicking anything else drops the text field's focus
+            self.task_active = false;
         }
         // Tiny "squash" feedback for any press inside the pill; released by a timer, so a button
         // released outside the window cannot leave it stuck.
@@ -1313,14 +1570,30 @@ impl App {
                     self.cycle_timer_mode();
                 } else if self.tab == Tab::Shelf {
                     self.shelf_clear();
+                } else if self.tab == Tab::Tasks {
+                    if self.tasks.clear_done() > 0 {
+                        save_tasks(&self.tasks);
+                    }
                 } else {
                     self.clip.clear_unpinned();
                     self.scroll_target = 0.0;
                 }
             }
             (Btn::Left, Hit::Search) => {
-                self.search_active = true;
+                if self.tab == Tab::Tasks {
+                    self.task_active = true;
+                } else {
+                    self.search_active = true;
+                }
                 self.win.focus_for_typing();
+            }
+            (Btn::Left, Hit::TaskRow(i)) => {
+                self.tasks.toggle(i, unix_now());
+                save_tasks(&self.tasks);
+            }
+            (Btn::Left, Hit::TaskX(i)) | (Btn::Middle, Hit::TaskRow(i)) | (Btn::Right, Hit::TaskRow(i)) => {
+                self.tasks.remove(i);
+                save_tasks(&self.tasks);
             }
             (Btn::Left, Hit::Prev) => self.media_cmd(Cmd::Prev),
             (Btn::Left, Hit::Next) => self.media_cmd(Cmd::Next),
@@ -1386,7 +1659,10 @@ impl App {
             (Btn::Left, Hit::TimerReset) => match self.timer_mode {
                 TimerMode::Countdown => self.timer.reset(),
                 TimerMode::Stopwatch => self.stopwatch.reset(),
-                TimerMode::Reminders => self.reminders.clear(),
+                TimerMode::Reminders => {
+                    self.reminders.clear();
+                    self.reminder_texts.clear();
+                }
             },
             (Btn::Right, Hit::Row(pos)) => {
                 if let Some(&abs) = self.filtered_clip().get(pos) {
@@ -1425,6 +1701,9 @@ impl App {
             self.set_tab(Tab::from_index(next));
         } else if self.tab == Tab::Clipboard {
             let max = self.filtered_clip().len().saturating_sub(CLIP_VISIBLE_ROWS) as f32;
+            self.scroll_target = (self.scroll_target - notches).clamp(0.0, max);
+        } else if self.tab == Tab::Tasks {
+            let max = self.tasks.len().saturating_sub(CLIP_VISIBLE_ROWS) as f32;
             self.scroll_target = (self.scroll_target - notches).clamp(0.0, max);
         } else if self.tab == Tab::Shelf {
             self.shelf_target = (self.shelf_target - notches).clamp(0.0, shelf::max_scroll(self.shelf.len()));
@@ -1750,6 +2029,14 @@ impl App {
         self.lau_tx = Some(tx);
         self.lau_prev = self.win.take_focus();
         self.lau_focus_check = Some(now + FOCUS_CHECK);
+        self.lau_windows = win::list_windows(self.win.hwnd);
+        let recent: Vec<String> =
+            self.usage.recent(UseKind::File, launcher::RECENT_FILE_FETCH).into_iter().map(str::to_string).collect();
+        if !recent.is_empty() {
+            if let Some(tx) = &self.lau_tx {
+                let _ = tx.send(win::IndexReq::Recent(recent));
+            }
+        }
         self.trimmed = false;
         self.refresh_launcher(false);
         self.dirty = true;
@@ -1766,6 +2053,8 @@ impl App {
         self.lau_query_due = None;
         self.lau_focus_check = None;
         self.lau_files = Vec::new();
+        self.lau_windows = Vec::new();
+        self.lau_recent_files = Vec::new();
         self.sounds.ui(Sound::Close, Instant::now());
         if restore_focus {
             win::restore_focus(self.lau_prev);
@@ -1798,19 +2087,40 @@ impl App {
                 .take(launcher::MAX_CLIPS)
                 .filter_map(|i| self.clip.get(i).map(|e| (i, single_line(&e.preview, 90))))
                 .collect(),
-            launcher::Query::Command(_) => Vec::new(),
+            launcher::Query::Command(_) | launcher::Query::Windows(_) | launcher::Query::Emoji(_) => Vec::new(),
         };
-        let items = launcher::build_items(&q, &launcher::Sources { apps: &self.lau_apps, files: &self.lau_files, clips: &clips });
+        let rates = match &self.lau_rates {
+            Some((r, _)) => RateStatus::Ready(r),
+            None if self.lau_rates_loading => RateStatus::Loading,
+            None => RateStatus::Unavailable,
+        };
+        let sources = launcher::Sources {
+            apps: &self.lau_apps,
+            files: &self.lau_files,
+            clips: &clips,
+            windows: &self.lau_windows,
+            active: self.lau_prev,
+            usage: &self.usage,
+            recent_files: &self.lau_recent_files,
+            now: unix_now(),
+            rates,
+            shortcuts: &self.cfg.shortcuts,
+            also: &self.cfg.currency_also,
+        };
+        let items = launcher::build_items(&q, &sources);
         self.launcher.set_items(items, keep);
         self.dirty = true;
     }
 
     fn on_launcher_query_changed(&mut self, now: Instant) {
         self.lau_gen += 1; // answers for the older text are stale
-        let wants_files = match launcher::parse_query(self.launcher.query()) {
-            launcher::Query::Search(t) => launcher::files_sql(t, 1).is_some(),
-            launcher::Query::Command(_) => false,
+        let (wants_files, wants_rates) = match launcher::parse_query(self.launcher.query()) {
+            launcher::Query::Search(t) => (launcher::files_sql(t, 1).is_some(), convert::wants_rates(t)),
+            launcher::Query::Command(_) | launcher::Query::Windows(_) | launcher::Query::Emoji(_) => (false, false),
         };
+        if wants_rates {
+            self.ensure_rates();
+        }
         if wants_files {
             self.lau_query_due = Some(now + FILE_DEBOUNCE);
         } else {
@@ -1827,16 +2137,47 @@ impl App {
     }
 
     fn on_launcher_key(&mut self, vk: usize, now: Instant) {
+        let bar = self.launcher.bar_item().is_some();
         match vk {
+            VK_ESCAPE if bar => {
+                self.launcher.close_bar();
+            }
             VK_ESCAPE => self.close_launcher(true),
+            VK_RETURN if bar => {
+                if let Some(a) = self.launcher.bar_action(self.launcher.bar_button()) {
+                    self.run_action(a, now);
+                }
+            }
             VK_RETURN => self.run_selected(now),
             VK_BACK => {
                 if self.launcher.backspace() {
                     self.on_launcher_query_changed(now);
                 }
             }
-            VK_DOWN | VK_TAB => self.launcher.move_selection(1),
-            VK_UP => self.launcher.move_selection(-1),
+            VK_TAB => {
+                // Tab opens the action bar on a file row and walks down on any other.
+                if !self.launcher.toggle_bar() {
+                    self.launcher.move_selection(1);
+                }
+            }
+            VK_LEFT if bar => self.launcher.move_button(-1),
+            VK_RIGHT if bar => self.launcher.move_button(1),
+            VK_LEFT => {
+                self.launcher.move_grid(-1, 0);
+            }
+            VK_RIGHT => {
+                self.launcher.move_grid(1, 0);
+            }
+            VK_DOWN => {
+                if !self.launcher.move_grid(0, 1) {
+                    self.launcher.move_selection(1);
+                }
+            }
+            VK_UP => {
+                if !self.launcher.move_grid(0, -1) {
+                    self.launcher.move_selection(-1);
+                }
+            }
             VK_NEXT => self.launcher.page_selection(1),
             VK_PRIOR => self.launcher.page_selection(-1),
             VK_HOME => self.launcher.select_edge(false),
@@ -1846,11 +2187,25 @@ impl App {
         self.dirty = true;
     }
 
+    /// Ctrl+Enter / Ctrl+C / Ctrl+O on the selected row.
+    fn on_launcher_ctrl(&mut self, key: launcher::CtrlKey, now: Instant) {
+        if let Some(a) = self.launcher.selected().and_then(|it| launcher::ctrl_action(it, key)) {
+            self.run_action(a, now);
+        }
+    }
+
     fn on_launcher_down(&mut self, btn: Btn, x: f32, y: f32, now: Instant) {
         if btn != Btn::Left {
             return;
         }
         let mt = layout::margin_top(self.cfg.style);
+        if let Some(b) = self.launcher.bar_button_at(mt, x, y) {
+            self.launcher.set_button(b);
+            if let Some(a) = self.launcher.bar_action(b) {
+                self.run_action(a, now);
+            }
+            return;
+        }
         if let Some(i) = self.launcher.item_at(mt, x, y) {
             self.launcher.select(i);
             if let Some(item) = self.launcher.items().get(i).cloned() {
@@ -1892,9 +2247,20 @@ impl App {
         match action {
             A::Nothing => {}
             // The keyboard goes back first: the launched window then takes it from there.
-            A::Launch(path) | A::Open(path) => {
+            A::Launch(path) => {
+                self.record_use(UseKind::App, &path);
                 self.close_launcher(true);
                 win::open_in_editor(Path::new(&path));
+            }
+            A::Open(path) => {
+                self.record_use(UseKind::File, &path);
+                self.close_launcher(true);
+                win::open_in_editor(Path::new(&path));
+            }
+            // The island owns the keyboard until the window is switched, so nothing is handed back.
+            A::Focus(hwnd) => {
+                self.close_launcher(false);
+                win::focus_window(hwnd);
             }
             A::Web(url) => {
                 self.close_launcher(true);
@@ -1914,7 +2280,31 @@ impl App {
                 self.close_launcher(true);
                 self.run_command(cmd, now);
             }
+            A::Shell(target) => {
+                self.close_launcher(true);
+                win::run_shortcut(&target);
+            }
+            // Explorer and the chooser take the keyboard themselves.
+            A::Reveal(path) => {
+                self.close_launcher(false);
+                win::reveal_in_folder(&path);
+            }
+            A::OpenWith(path) => {
+                self.close_launcher(false);
+                win::open_with(&path);
+            }
+            A::PasteText(text) => {
+                self.close_launcher(true);
+                self.paste_text(text, now);
+            }
         }
+    }
+
+    /// Put `text` on the clipboard and type Ctrl+V into the window that had the keyboard.
+    fn paste_text(&mut self, text: String, now: Instant) {
+        let seq0 = win::clipboard_seq();
+        let _ = self.clip_tx.send(ClipCmd::Write(text));
+        self.paste = Some(PasteJob { seq0, started: now, next: now + PASTE_MIN });
     }
 
     /// Put history row `i` on the clipboard and type Ctrl+V into the window that had the keyboard.
@@ -1997,6 +2387,27 @@ impl App {
                 }
             }
             C::Quit => unsafe { PostQuitMessage(0) },
+            C::Note(text) => self.save_note(&text, now),
+            C::Task { text, due } => {
+                let info = if self.add_task(&text, due) {
+                    PeekInfo::new(PeekKind::Task(false), "Task added".to_string(), single_line(&text, 60))
+                } else {
+                    PeekInfo::new(PeekKind::Task(false), "Task list is full".to_string(), format!("at most {} tasks", tasks::MAX_TASKS))
+                };
+                self.start_peek(info, PEEK_MS, now);
+            }
+            C::Remind { secs, text } => {
+                let t = self.clock_ms(now);
+                let info = match add_reminder_secs(&mut self.reminders, t, secs) {
+                    Some(due) => {
+                        self.reminder_texts.push((due, text.clone()));
+                        let line2 = if text.is_empty() { launcher::fmt_duration(secs) } else { format!("{} \u{b7} {}", launcher::fmt_duration(secs), single_line(&text, 50)) };
+                        PeekInfo::new(PeekKind::Timer, "Reminder set".to_string(), line2)
+                    }
+                    None => PeekInfo::new(PeekKind::Timer, "Too many reminders".to_string(), format!("at most {} at a time", crate::timer::MAX_REMINDERS)),
+                };
+                self.start_peek(info, PEEK_MS, now);
+            }
             C::ClearClipboard => {
                 self.clip.clear_unpinned();
                 self.scroll_target = 0.0;
@@ -2008,13 +2419,60 @@ impl App {
         self.dirty = true;
     }
 
-    /// The worker posted new data: a Start Menu scan and / or file hits.
+    /// Start the once-a-day exchange-rate download when a currency conversion has been typed and
+    /// the cached rates are missing or old. Failures are not retried for a few minutes.
+    fn ensure_rates(&mut self) {
+        let now = unix_now();
+        if !self.lau_rates_cache_read {
+            self.lau_rates_cache_read = true;
+            self.lau_rates = config::rates_file().and_then(|p| convert::load(&p));
+        }
+        let fetched = self.lau_rates.as_ref().map(|(_, t)| *t);
+        if self.lau_rates_loading || !convert::should_fetch(fetched, self.lau_rates_failed, now) {
+            return;
+        }
+        self.lau_rates_loading = true;
+        win::spawn_rates_fetch(self.win.hwnd, self.lau_shared.clone(), config::rates_file());
+    }
+
+    fn record_use(&mut self, kind: UseKind, key: &str) {
+        self.usage.record(kind, key, unix_now());
+        save_usage(&self.usage);
+    }
+
+    /// The worker posted new data: a Start Menu scan, file hits, recent files or exchange rates.
     fn on_launcher_data(&mut self) {
-        let (apps, files) = {
+        let (apps, files, recent, rates) = {
             let mut sh = self.lau_shared.lock().unwrap_or_else(|e| e.into_inner());
-            (sh.apps.take(), sh.files.take())
+            (sh.apps.take(), sh.files.take(), sh.recent.take(), sh.rates.take())
         };
         let mut changed = false;
+        match rates {
+            Some(RatesReply::Fresh(r)) => {
+                self.lau_rates = Some((r, unix_now()));
+                self.lau_rates_loading = false;
+                self.lau_rates_failed = None;
+                changed = true;
+            }
+            Some(RatesReply::Failed) => {
+                self.lau_rates_loading = false;
+                self.lau_rates_failed = Some(unix_now());
+                changed = true;
+            }
+            None => {}
+        }
+        if let Some((alive, gone)) = recent {
+            if !gone.is_empty() {
+                for k in &gone {
+                    self.usage.forget(UseKind::File, k);
+                }
+                save_usage(&self.usage);
+            }
+            if self.lau_open {
+                self.lau_recent_files = alive;
+                changed = true;
+            }
+        }
         if let Some(a) = apps {
             self.lau_apps = a;
             changed = true;
@@ -2120,6 +2578,10 @@ impl App {
             shelf_scroll: self.shelf_s.pos,
             unix_now: unix_now(),
             drag_over: self.drag_over,
+            tasks: &self.tasks,
+            task_input: &self.task_input,
+            task_active: self.task_active,
+            utc_offset: if self.expanded && self.tab == Tab::Tasks { win::local_utc_offset() } else { 0 },
             launcher: (self.lau_tall && lau_mix > 0.001).then_some(LauncherScene { state: &self.launcher, mix: lau_mix }),
         };
         self.marquee = ui::draw(&mut self.cv, &scene);
@@ -2169,6 +2631,46 @@ fn save_shelf(s: &Shelf) {
     }
     let tmp = p.with_extension("txt.tmp");
     if std::fs::write(&tmp, shelf::to_text(s)).is_ok() {
+        let _ = std::fs::rename(&tmp, &p);
+    }
+}
+
+fn load_tasks() -> Tasks {
+    config::tasks_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| Tasks::from_text(&t, unix_now()))
+        .unwrap_or_default()
+}
+
+fn save_tasks(t: &Tasks) {
+    let Some(p) = config::tasks_file() else { return };
+    if t.is_empty() {
+        let _ = std::fs::remove_file(&p);
+        return;
+    }
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = p.with_extension("txt.tmp");
+    if std::fs::write(&tmp, t.to_text()).is_ok() {
+        let _ = std::fs::rename(&tmp, &p);
+    }
+}
+
+fn load_usage() -> Usage {
+    config::usage_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| Usage::from_text(&t))
+        .unwrap_or_default()
+}
+
+fn save_usage(u: &Usage) {
+    let Some(p) = config::usage_file() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = p.with_extension("txt.tmp");
+    if std::fs::write(&tmp, u.to_text()).is_ok() {
         let _ = std::fs::rename(&tmp, &p);
     }
 }
