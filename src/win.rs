@@ -1281,6 +1281,8 @@ pub struct Win {
     surf: Option<Surface>,
     /// Physical pixels per logical pixel.
     pub scale: f32,
+    /// User size factor on top of the DPI scale (1.0 = 100 %).
+    pub ui_scale: f32,
     /// Screen position of the window's top-left corner, physical pixels.
     pub origin: (i32, i32),
     pub size_px: (i32, i32),
@@ -1341,7 +1343,7 @@ impl Win {
             // Panel brightness changes arrive as WM_POWERBROADCAST (no-op on desktop monitors).
             RegisterPowerSettingNotification(hwnd, &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_WINDOW_HANDLE);
 
-            let mut w = Win { hwnd, surf: None, scale: 1.0, origin: (0, 0), size_px: (0, 0), through: true, visible: true, logical_h: WIN_H };
+            let mut w = Win { hwnd, surf: None, scale: 1.0, ui_scale: 1.0, origin: (0, 0), size_px: (0, 0), through: true, visible: true, logical_h: WIN_H };
             w.reposition();
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             Some(w)
@@ -1354,7 +1356,7 @@ impl Win {
         unsafe {
             let dpi = GetDpiForWindow(self.hwnd);
             let dpi = if dpi == 0 { GetDpiForSystem().max(96) } else { dpi };
-            let scale = dpi as f32 / 96.0;
+            let scale = dpi as f32 / 96.0 * self.ui_scale;
             let (w, h) = ((WIN_W * scale).round() as i32, (self.logical_h * scale).round() as i32);
 
             let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);

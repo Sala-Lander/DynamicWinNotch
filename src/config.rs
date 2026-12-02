@@ -163,6 +163,10 @@ pub struct Config {
     pub hotkey: bool,
     pub hide_fullscreen: bool,
     pub fps_cap: u32,
+    /// Size of the whole island in percent (100-150).
+    pub ui_scale: u32,
+    /// Text size across the island in percent (100-150).
+    pub text_scale: u32,
     /// `None` = derive from album art.
     pub accent: Option<(u8, u8, u8)>,
     /// Keep images from the clipboard (stored compressed, bounded by `image_budget_mb`).
@@ -238,6 +242,8 @@ impl Default for Config {
             hotkey: true,
             hide_fullscreen: true,
             fps_cap: 60,
+            ui_scale: 100,
+            text_scale: 100,
             accent: None,
             clip_images: true,
             image_budget_mb: 64,
@@ -320,6 +326,8 @@ pub fn parse(text: &str) -> Config {
             "privacy_filter" => c.privacy_filter = truthy(v),
             "hotkey" => c.hotkey = truthy(v),
             "hide_fullscreen" => c.hide_fullscreen = truthy(v),
+            "ui_scale" => c.ui_scale = v.trim_end_matches('%').parse::<u32>().unwrap_or(c.ui_scale).clamp(80, 200),
+            "text_scale" => c.text_scale = v.trim_end_matches('%').parse::<u32>().unwrap_or(c.text_scale).clamp(80, 200),
             "fps_cap" => c.fps_cap = v.parse::<u32>().unwrap_or(c.fps_cap).clamp(15, 240),
             "accent" => c.accent = if v.eq_ignore_ascii_case("auto") { None } else { parse_hex(v) },
             "clip_images" => c.clip_images = truthy(v),
@@ -631,6 +639,12 @@ shelf_mode = {shelfmode}
 # When shelf items clear themselves: never | 1h | 1d | quit
 shelf_expire = {shelfexpire}
 
+# Size of the whole island in percent (80-200). The Settings page steps it by 5 between 80 and 150.
+ui_scale = {uiscale}
+
+# Text size across the island in percent (80-200), independent of ui_scale.
+text_scale = {textscale}
+
 # Animation frame cap (15-240). The loop is vsync-paced, so this only limits very high refresh rates.
 fps_cap = {fps}
 
@@ -684,6 +698,8 @@ accent = {accent}
         fsmode = if c.fullscreen_mode == FullscreenMode::GameBar { "gamebar" } else { "hide" },
         notif = b(c.notifications),
         fps = c.fps_cap,
+        uiscale = c.ui_scale,
+        textscale = c.text_scale,
         accent = accent,
         gbitems = gb::render(c.game_items),
         pinghost = c.ping_host,
@@ -769,6 +785,8 @@ mod tests {
             hotkey: false,
             hide_fullscreen: false,
             fps_cap: 120,
+            ui_scale: 130,
+            text_scale: 110,
             accent: Some((1, 2, 250)),
             clip_images: false,
             image_budget_mb: 200,

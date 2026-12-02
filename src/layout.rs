@@ -531,7 +531,7 @@ mod tests {
         // Category page: rows are Set hits, the header's left slot is Back.
         let page = Page::new(Some(Cat::Look), &c);
         let right = settings_ctl_right(g.content);
-        for (i, &id) in page.rows.as_slice().iter().enumerate() {
+        for (i, &id) in page.rows.as_slice().iter().enumerate().take(VISIBLE_ROWS) {
             let (rects, count) = settings::sub_rects(settings::row(id).ctl, right, g.content.y + i as f32 * ROW_H);
             for k in 0..count {
                 let rc = rects[k];

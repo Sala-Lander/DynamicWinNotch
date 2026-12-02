@@ -250,8 +250,11 @@ fn same_hit(a: Hit, b: Hit) -> bool {
 
 impl App {
     pub fn new(cfg: Config) -> Option<App> {
-        let win = Win::create()?;
-        let cv = Canvas::new(win.size_px.0 as u32, win.size_px.1 as u32, win.scale);
+        let mut win = Win::create()?;
+        win.ui_scale = cfg.ui_scale as f32 / 100.0;
+        win.reposition();
+        let mut cv = Canvas::new(win.size_px.0 as u32, win.size_px.1 as u32, win.scale);
+        cv.ts = cfg.text_scale as f32 / 100.0;
         let tray = Tray::add(win.hwnd);
         win.listen_clipboard();
         win.register_drop_target();
@@ -1866,6 +1869,15 @@ impl App {
         self.clip_flags.privacy.store(c.privacy_filter, std::sync::atomic::Ordering::Relaxed);
         if c.style != old.style {
             self.geo = layout::geo(c.style);
+        }
+        self.cv.ts = c.text_scale as f32 / 100.0;
+        if c.ui_scale != old.ui_scale {
+            self.win.ui_scale = c.ui_scale as f32 / 100.0;
+            if self.win.reposition() {
+                self.cv.resize(self.win.size_px.0 as u32, self.win.size_px.1 as u32, self.win.scale);
+            } else {
+                self.cv.s = self.win.scale;
+            }
         }
         if c.hotkey != old.hotkey {
             self.win.register_hotkey(c.hotkey);

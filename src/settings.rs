@@ -16,6 +16,8 @@ pub const ACCENTS: [(u8, u8, u8); 6] =
     [(122, 168, 255), (48, 209, 88), (255, 159, 10), (255, 95, 160), (191, 90, 242), (255, 69, 58)];
 
 pub const FPS_STEPS: [u32; 3] = [30, 60, 120];
+/// Percent steps for the text size.
+pub const SCALE_STEPS: [u32; 4] = [100, 110, 125, 150];
 
 /// Game-bar readouts behind the two chip rows, in chip order.
 pub const GB_FRAMES: [u16; 4] = [gb::FPS, gb::LOW1, gb::LOW01, gb::FRAMETIME];
@@ -39,6 +41,8 @@ pub enum Id {
     HistorySize,
     HoverDelay,
     Fps,
+    UiScale,
+    TextScale,
     Autostart,
     ConfigFile,
     Notifications,
@@ -89,7 +93,7 @@ pub struct Row {
     pub ctl: Ctl,
 }
 
-pub const ROWS: [Row; 39] = [
+pub const ROWS: [Row; 41] = [
     Row { id: Id::ExpandOn, label: "Expand on", ctl: Ctl::Seg(&["Hover", "Click"]) },
     Row { id: Id::Style, label: "Style", ctl: Ctl::Seg(&["Notch", "Island"]) },
     Row { id: Id::Accent, label: "Accent colour", ctl: Ctl::Swatch },
@@ -114,6 +118,8 @@ pub const ROWS: [Row; 39] = [
     Row { id: Id::GameFrames, label: "Game bar: frames", ctl: Ctl::Chips(&["FPS", "1%", "0.1%", "ms"]) },
     Row { id: Id::GameSystem, label: "Game bar: system", ctl: Ctl::Chips(&["CPU", "GPU", "RAM", "Ping", "Net"]) },
     Row { id: Id::HoverDelay, label: "Hover delay", ctl: Ctl::Step },
+    Row { id: Id::UiScale, label: "Island size", ctl: Ctl::Step },
+    Row { id: Id::TextScale, label: "Text size", ctl: Ctl::Seg(&["100%", "110%", "125%", "150%"]) },
     Row { id: Id::Fps, label: "Frame rate", ctl: Ctl::Seg(&["30", "60", "120"]) },
     Row { id: Id::NetSpeed, label: "Live network speed", ctl: Ctl::Toggle },
     Row { id: Id::Autostart, label: "Start with Windows", ctl: Ctl::Toggle },
@@ -219,7 +225,7 @@ impl RowList {
 /// the game-bar chips only while "Full screen behaviour" is "Game bar".
 pub fn rows_of(cat: Cat, c: &Config) -> RowList {
     match cat {
-        Cat::Look => RowList::from(&[Id::Style, Id::Accent, Id::AlbumArt, Id::Equalizer]),
+        Cat::Look => RowList::from(&[Id::Style, Id::UiScale, Id::TextScale, Id::Accent, Id::AlbumArt, Id::Equalizer]),
         Cat::General => RowList::from(&[Id::ExpandOn, Id::HoverDelay, Id::Fps, Id::Autostart, Id::ConfigFile]),
         Cat::Peeks => RowList::from(&[
             Id::AutoPeek,
@@ -520,6 +526,7 @@ pub fn seg_selected(id: Id, c: &Config) -> Option<usize> {
         Id::ExpandOn => Some((c.expand_on == ExpandOn::Click) as usize),
         Id::Style => Some((c.style == Style::Island) as usize),
         Id::Fps => FPS_STEPS.iter().position(|&f| f == c.fps_cap),
+        Id::TextScale => SCALE_STEPS.iter().position(|&f| f == c.text_scale),
         Id::FullscreenMode => Some((c.fullscreen_mode == FullscreenMode::GameBar) as usize),
         Id::Dnd => Some(match c.dnd {
             Dnd::Off => 0,
@@ -582,6 +589,7 @@ pub fn step_text(id: Id, c: &Config) -> String {
         Id::HistorySize => c.history_size.to_string(),
         Id::HoverDelay => format!("{} ms", c.hover_delay_ms),
         Id::SoundVolume => format!("{}%", c.sound_volume),
+        Id::UiScale => format!("{}%", c.ui_scale),
         _ => String::new(),
     }
 }
@@ -662,6 +670,15 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
         Id::Fps => {
             if let Some(&f) = FPS_STEPS.get(sub) {
                 c.fps_cap = f;
+            }
+        }
+        Id::UiScale => {
+            let d = if sub == 0 { -1 } else { 1 };
+            c.ui_scale = step(c.ui_scale as i64, d, 5, 80, 150) as u32;
+        }
+        Id::TextScale => {
+            if let Some(&f) = SCALE_STEPS.get(sub) {
+                c.text_scale = f;
             }
         }
         Id::SoundsOn => c.sounds = !c.sounds,
@@ -782,7 +799,7 @@ mod tests {
         c.sounds = false;
         assert_eq!(rows_of(Cat::Sounds, &c).as_slice(), &[Id::SoundsOn]);
         // Focus (game bar on), General, Sounds and Data scroll; Look and the Peeks grid fit exactly.
-        assert_eq!(Page::new(Some(Cat::Look), &c).max_scroll(), 0.0);
+        assert_eq!(Page::new(Some(Cat::Look), &c).max_scroll(), 2.0);
         assert_eq!(Page::new(Some(Cat::Data), &c).max_scroll(), 2.0);
         assert_eq!(Page::new(Some(Cat::General), &c).max_scroll(), 1.0);
         assert_eq!(Page::new(Some(Cat::Peeks), &c).max_scroll(), 0.0);
@@ -935,6 +952,18 @@ mod tests {
         assert_eq!(apply(&mut c, false, Id::Fps, 2), Action::Changed);
         assert_eq!(c.fps_cap, 120);
         assert_eq!(seg_selected(Id::Fps, &c), Some(2));
+        c.ui_scale = 125;
+        assert_eq!(apply(&mut c, false, Id::UiScale, 1), Action::Changed);
+        assert_eq!(c.ui_scale, 130);
+        assert_eq!(step_text(Id::UiScale, &c), "130%");
+        c.ui_scale = 80;
+        assert_eq!(apply(&mut c, false, Id::UiScale, 0), Action::Nothing);
+        c.ui_scale = 150;
+        assert_eq!(apply(&mut c, false, Id::UiScale, 1), Action::Nothing);
+        assert_eq!(apply(&mut c, false, Id::TextScale, 3), Action::Changed);
+        assert_eq!(c.text_scale, 150);
+        c.text_scale = 137;
+        assert_eq!(seg_selected(Id::TextScale, &c), None);
 
         assert_eq!(swatch_selected(&c), Some(0));
         apply(&mut c, false, Id::Accent, 3);

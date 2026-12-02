@@ -63,7 +63,7 @@ created on first run and rewritten (with comments) whenever you change a setting
 `clip_images`, `image_budget_mb` (compressed-image memory budget, 8-512), `album_art`, `equalizer`,
 `auto_peek`, `power_alerts`, `privacy_filter`, `hotkey`, `launcher_hotkey` (default `ctrl+alt+space`, `off` disables it), `hide_fullscreen`, `fps_cap`,
 `notifications` (toast-notification peeks - see **Limitations**), `volume_peek`, `brightness_peek`,
-`lock_peek`, `bt_peek`, `privacy_dot`, `download_peek`, `wifi_peek`, `shelf_peek` (all 1/0), `downloads_dir` (folder watched for downloads, empty = your Downloads folder, applies after a restart), `dnd` (`off` / `on` / `games`), `fullscreen_mode`
+`ui_scale` (island size in percent, Settings steps it with + / -), `text_scale` (text size in percent, same steps), `lock_peek`, `bt_peek`, `privacy_dot`, `download_peek`, `wifi_peek`, `shelf_peek` (all 1/0), `downloads_dir` (folder watched for downloads, empty = your Downloads folder, applies after a restart), `dnd` (`off` / `on` / `games`), `fullscreen_mode`
 (`hide` or `gamebar`, what `hide_fullscreen` switches to when triggered), `gamebar_items`
 (comma list of `fps,low1,low01,frametime,cpu,gpu,ram,ping,net`, or `none`), `ping_host` (default
 `1.1.1.1`), `net_speed` (live network throughput, 1/0), the sound keys (see **Sounds**), the shelf keys
