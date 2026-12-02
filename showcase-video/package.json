@@ -1,0 +1,32 @@
+{
+  "name": "notch-island-showcase",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Remotion product showcase for Notch Island (DynamicWinNotch)",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "remotion studio",
+    "studio": "remotion studio",
+    "render": "remotion render NotchIslandShowcase out/notch-island-showcase.mp4",
+    "render:prores": "remotion render NotchIslandShowcase out/notch-island-showcase.mov --codec=prores --prores-profile=hq",
+    "still": "remotion still NotchIslandShowcase out/notch-island-poster.png --frame=300",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.1.0",
+    "@fontsource/jetbrains-mono": "^5.1.0",
+    "@remotion/cli": "^4.0.0",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "typescript": "^5.7.2"
+  }
+}
