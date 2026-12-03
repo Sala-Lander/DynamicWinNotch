@@ -211,6 +211,11 @@ pub struct Config {
     pub weather_units: Units,
     /// Peek with today's weather once per day.
     pub weather_peek: bool,
+    /// The first-run setup has been completed (set to 0 to see it again).
+    pub setup_done: bool,
+    /// OAuth client of the Google Cloud project used for the live Google calendar.
+    pub google_client_id: String,
+    pub google_client_secret: String,
     /// Peek with a level bar when the master volume changes.
     pub volume_peek: bool,
     /// Peek with a level bar when the (laptop) screen brightness changes.
@@ -221,6 +226,9 @@ pub struct Config {
     pub bt_peek: bool,
     /// Coloured dot while an app uses the microphone (orange) or camera (green).
     pub privacy_dot: bool,
+    /// Extra check of the microphone / camera state every this many seconds (0 = only when Windows
+    /// reports a change). Read at start-up.
+    pub privacy_poll_secs: u32,
     /// Peek with size and speed while a browser download is running, and when it finishes.
     pub download_peek: bool,
     /// Folder watched for partial downloads; empty = the user's Downloads folder.
@@ -281,11 +289,15 @@ impl Default for Config {
             weather_lon: None,
             weather_units: Units::Celsius,
             weather_peek: true,
+            setup_done: false,
+            google_client_id: String::new(),
+            google_client_secret: String::new(),
             volume_peek: true,
             brightness_peek: true,
             lock_peek: true,
             bt_peek: true,
             privacy_dot: true,
+            privacy_poll_secs: 0,
             download_peek: true,
             downloads_dir: String::new(),
             wifi_peek: true,
@@ -400,6 +412,7 @@ pub fn parse(text: &str) -> Config {
             "lock_peek" => c.lock_peek = truthy(v),
             "bt_peek" => c.bt_peek = truthy(v),
             "privacy_dot" => c.privacy_dot = truthy(v),
+            "privacy_poll_secs" => c.privacy_poll_secs = v.parse::<u32>().unwrap_or(c.privacy_poll_secs).min(60),
             "download_peek" => c.download_peek = truthy(v),
             "downloads_dir" if v.len() <= 260 => c.downloads_dir = v.to_string(),
             "wifi_peek" => c.wifi_peek = truthy(v),
@@ -457,6 +470,9 @@ pub fn parse(text: &str) -> Config {
                 }
             }
             "weather_peek" => c.weather_peek = truthy(v),
+            "setup_done" => c.setup_done = truthy(v),
+            "google_client_id" if v.len() <= 256 && !v.contains(char::is_whitespace) => c.google_client_id = v.to_string(),
+            "google_client_secret" if v.len() <= 256 && !v.contains(char::is_whitespace) => c.google_client_secret = v.to_string(),
             "ping_host" if !v.is_empty() && v.len() <= 253 && !v.contains(char::is_whitespace) => {
                 c.ping_host = v.to_string()
             }
@@ -494,6 +510,11 @@ pub fn usage_file() -> Option<PathBuf> {
 /// The task list of the Tasks tab.
 pub fn tasks_file() -> Option<PathBuf> {
     Some(path()?.parent()?.join("tasks.txt"))
+}
+
+/// Where the Google refresh token is kept, next to `config.ini`.
+pub fn google_token_file() -> Option<PathBuf> {
+    Some(path()?.parent()?.join("google.txt"))
 }
 
 /// The cached ECB exchange rates.
@@ -639,6 +660,14 @@ weather_lon = {wlon}
 weather_units = {wunits}
 weather_peek = {wpeek}
 
+# First-run setup: 1 once it has been completed. Set it to 0 to see the setup again.
+setup_done = {setupdone}
+
+# Live Google Calendar: the OAuth client (type Desktop app) of your own Google Cloud project,
+# see the README. After signing in, agenda_source is set to google.
+google_client_id = {gid}
+google_client_secret = {gsecret}
+
 # Live upload / download speed on the System tab (1/0). Off = network counters are never opened.
 net_speed = {netspeed}
 
@@ -661,6 +690,11 @@ bt_peek = {btpeek}
 
 # Dot on the collapsed island while an app uses the microphone (orange) or camera (green) (1/0).
 privacy_dot = {privdot}
+
+# Normally the microphone / camera state is read when Windows reports a change and nothing runs in
+# between. If the dot or peek never shows, set a number of seconds (1-60) to also check on that
+# interval. 0 = off. Applies after a restart.
+privacy_poll_secs = {privpoll}
 
 # Peek with size and speed while a browser download runs (Chrome, Edge, Firefox partial files),
 # and when it is finished (1/0).
@@ -760,11 +794,15 @@ accent = {accent}
         wlon = c.weather_lon.map_or(String::new(), |v| v.to_string()),
         wunits = if c.weather_units == Units::Fahrenheit { "f" } else { "c" },
         wpeek = b(c.weather_peek),
+        setupdone = b(c.setup_done),
+        gid = c.google_client_id,
+        gsecret = c.google_client_secret,
         volpeek = b(c.volume_peek),
         brightpeek = b(c.brightness_peek),
         lockpeek = b(c.lock_peek),
         btpeek = b(c.bt_peek),
         privdot = b(c.privacy_dot),
+        privpoll = c.privacy_poll_secs,
         dlpeek = b(c.download_peek),
         dldir = c.downloads_dir,
         wifipeek = b(c.wifi_peek),
@@ -867,11 +905,15 @@ mod tests {
             weather_lon: Some(-4.5),
             weather_units: Units::Fahrenheit,
             weather_peek: false,
+            setup_done: true,
+            google_client_id: "123.apps.googleusercontent.com".into(),
+            google_client_secret: "GOCSPX-abc".into(),
             volume_peek: false,
             brightness_peek: false,
             lock_peek: false,
             bt_peek: false,
             privacy_dot: false,
+            privacy_poll_secs: 7,
             download_peek: false,
             downloads_dir: "D:\\Incoming".into(),
             wifi_peek: false,

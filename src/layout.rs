@@ -201,8 +201,11 @@ pub fn settings_ctl_right(content: Rect) -> f32 {
 
 pub fn geo(style: Style) -> Geo {
     let p = pill_rect(style, EXPANDED.0, EXPANDED.1);
-    let (tab_w, gap) = (39.0, 1.0);
-    let x0 = p.x + 80.0;
+    // The strip is centred in the pill; the header slot (Clear / Back / timer mode) sits in the
+    // free space to its left and the pin in the free space to its right.
+    let (tab_w, gap) = (38.0, 1.0);
+    let strip = TAB_COUNT as f32 * tab_w + (TAB_COUNT - 1) as f32 * gap;
+    let x0 = p.x + (p.w - strip) * 0.5;
     let ty = p.y + 10.0;
     let mut tabs = [Rect::default(); TAB_COUNT];
     for (i, t) in tabs.iter_mut().enumerate() {
@@ -227,7 +230,7 @@ pub fn geo(style: Style) -> Geo {
         pill: p,
         tabs,
         pin: Rect::new(p.right() - 18.0 - 24.0, ty, 24.0, 24.0),
-        clear: Rect::new(p.x + 18.0, ty, 56.0, 24.0),
+        clear: Rect::new(p.x + 14.0, ty, 52.0, 24.0),
         content,
         search,
         art,
@@ -571,6 +574,16 @@ mod tests {
         assert_eq!(hit_test(&g, Tab::Shelf, g.clear.cx(), g.clear.cy(), 0.0, 0, &home()), Hit::Body);
         // tiles only exist on the Shelf tab
         assert_eq!(hit_test(&g, Tab::System, t.cx(), t.cy(), 0.0, 3, &home()), Hit::Body);
+    }
+
+    #[test]
+    fn tab_strip_is_centred_in_the_pill() {
+        for style in [Style::Notch, Style::Island] {
+            let g = geo(style);
+            let left = g.tabs[0].x - g.pill.x;
+            let right = g.pill.right() - g.tabs[TAB_COUNT - 1].right();
+            assert!((left - right).abs() < 0.01);
+        }
     }
 
     #[test]

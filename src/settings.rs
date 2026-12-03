@@ -628,7 +628,7 @@ pub enum Action {
     Reload,
 }
 
-fn step(v: i64, dir: i64, by: i64, lo: i64, hi: i64) -> i64 {
+pub(crate) fn step(v: i64, dir: i64, by: i64, lo: i64, hi: i64) -> i64 {
     // Snap to the grid first, so a hand-edited 33 steps to 40, not 43.
     let snapped = if dir > 0 { (v / by + 1) * by } else { ((v + by - 1) / by - 1) * by };
     snapped.clamp(lo, hi)

@@ -46,7 +46,7 @@ pub struct Occurrence {
 // ------------------------------------------------------------------ date maths
 
 /// Days since 1970-01-01 of a civil date.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -55,7 +55,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -79,6 +79,8 @@ fn weekday(days: i64) -> i64 {
 pub enum Source {
     /// Nothing configured, or an address that cannot be used (plain http, a port, credentials).
     None,
+    /// The signed-in Google account's primary calendar (`agenda_source = google`).
+    Google,
     File(String),
     Https { host: String, path: String },
 }
@@ -89,6 +91,9 @@ pub fn source_of(setting: &str) -> Source {
         return Source::None;
     }
     let lower = s.to_ascii_lowercase();
+    if lower == "google" {
+        return Source::Google;
+    }
     let rest = if lower.starts_with("https://") {
         &s[8..]
     } else if lower.starts_with("webcal://") {
@@ -115,9 +120,16 @@ pub fn source_of(setting: &str) -> Source {
 
 /// Results of the background fetches, picked up by the UI thread. The outer `Option` says whether a
 /// result is waiting, the inner one whether the fetch worked.
+pub enum AgendaData {
+    /// Raw iCalendar text, still to be parsed.
+    Ics(String),
+    /// Events already expanded by the calendar service.
+    Events(Vec<Event>),
+}
+
 #[derive(Default)]
 pub struct Inbox {
-    pub agenda: Option<Option<String>>,
+    pub agenda: Option<Option<AgendaData>>,
     pub weather: Option<Option<crate::weather::Weather>>,
 }
 
@@ -352,6 +364,21 @@ pub fn parse(text: &str, offset: i64) -> Vec<Event> {
 // ------------------------------------------------------------------ occurrences
 
 impl Event {
+    /// A single (non-repeating) event, e.g. one the calendar service already expanded.
+    pub fn single(title: &str, location: &str, start: i64, end: i64, all_day: bool) -> Event {
+        Event {
+            title: if title.trim().is_empty() { "(no title)".to_string() } else { title.trim().to_string() },
+            location: location.trim().to_string(),
+            start,
+            end: end.max(start),
+            all_day,
+            repeat: Repeat::None,
+            count: None,
+            until: None,
+            exdates: Vec::new(),
+        }
+    }
+
     fn duration(&self) -> i64 {
         self.end - self.start
     }
@@ -445,15 +472,12 @@ fn clock(t: i64, offset: i64) -> String {
     format!("{:02}:{:02}", s / 3600, s % 3600 / 60)
 }
 
-/// "Now", "14:30", "Tomorrow 09:00", "Fri 09:00", "14 Dec 09:00"; all-day events drop the time.
-pub fn when_label(o: &Occurrence, now: i64, offset: i64) -> String {
+/// The day column of an agenda row: "Today", "Tomorrow", "Sat" within the week, else "14 Dec".
+pub fn day_label(o: &Occurrence, now: i64, offset: i64) -> String {
     let today = (now + offset).div_euclid(DAY);
     let day = (o.start + offset).div_euclid(DAY);
-    if !o.all_day && o.start <= now && o.end > now {
-        return "Now".to_string();
-    }
-    let date = if day <= today {
-        if o.all_day { "Today".to_string() } else { String::new() }
+    if day <= today {
+        "Today".to_string()
     } else if day == today + 1 {
         "Tomorrow".to_string()
     } else if day < today + 7 {
@@ -461,11 +485,17 @@ pub fn when_label(o: &Occurrence, now: i64, offset: i64) -> String {
     } else {
         let (_, m, d) = civil_from_days(day);
         format!("{d} {}", MONTHS[(m - 1) as usize])
-    };
-    match (o.all_day, date.is_empty()) {
-        (true, _) => date,
-        (false, true) => clock(o.start, offset),
-        (false, false) => format!("{date} {}", clock(o.start, offset)),
+    }
+}
+
+/// The time column of an agenda row: "Now" while it runs, "All day", else the start time.
+pub fn time_label(o: &Occurrence, now: i64, offset: i64) -> String {
+    if o.all_day {
+        "All day".to_string()
+    } else if o.start <= now && o.end > now {
+        "Now".to_string()
+    } else {
+        clock(o.start, offset)
     }
 }
 
@@ -515,6 +545,7 @@ mod tests {
     #[test]
     fn sources() {
         assert_eq!(source_of("  "), Source::None);
+        assert_eq!(source_of(" Google "), Source::Google);
         assert_eq!(source_of(r#""C:\Cal\me.ics""#), Source::File(r"C:\Cal\me.ics".into()));
         assert_eq!(
             source_of("https://calendar.example.com/ical/abc/basic.ics"),
@@ -680,13 +711,17 @@ BEGIN:VEVENT\r\nSUMMARY:Soon\r\nDTSTART:20261202T150000Z\r\nEND:VEVENT\r\n");
     fn labels() {
         let now = t(2026, 12, 2, 13, 0); // Wednesday
         let o = |start: i64, all_day: bool| Occurrence { title: "x".into(), location: String::new(), start, end: start + 3600, all_day };
-        assert_eq!(when_label(&o(t(2026, 12, 2, 12, 30), false), now, OFF), "Now");
-        assert_eq!(when_label(&o(t(2026, 12, 2, 15, 5), false), now, OFF), "15:05");
-        assert_eq!(when_label(&o(t(2026, 12, 3, 9, 0), false), now, OFF), "Tomorrow 09:00");
-        assert_eq!(when_label(&o(t(2026, 12, 5, 9, 0), false), now, OFF), "Sat 09:00");
-        assert_eq!(when_label(&o(t(2026, 12, 14, 18, 45), false), now, OFF), "14 Dec 18:45");
-        assert_eq!(when_label(&o(t(2026, 12, 2, 0, 0), true), now, OFF), "Today");
-        assert_eq!(when_label(&o(t(2026, 12, 25, 0, 0), true), now, OFF), "25 Dec");
+        let day = |x: i64, all: bool| day_label(&o(x, all), now, OFF);
+        let time = |x: i64, all: bool| time_label(&o(x, all), now, OFF);
+        assert_eq!(time(t(2026, 12, 2, 12, 30), false), "Now");
+        assert_eq!(time(t(2026, 12, 2, 15, 5), false), "15:05");
+        assert_eq!(time(t(2026, 12, 3, 9, 0), true), "All day");
+        assert_eq!(day(t(2026, 12, 2, 12, 30), false), "Today", "a running event belongs to today");
+        assert_eq!(day(t(2026, 12, 2, 15, 5), false), "Today");
+        assert_eq!(day(t(2026, 12, 3, 9, 0), false), "Tomorrow");
+        assert_eq!(day(t(2026, 12, 5, 9, 0), false), "Sat");
+        assert_eq!(day(t(2026, 12, 14, 18, 45), false), "14 Dec");
+        assert_eq!(day(t(2026, 12, 25, 0, 0), true), "25 Dec");
     }
 
     #[test]

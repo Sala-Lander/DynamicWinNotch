@@ -28,6 +28,7 @@ use crate::media::{self, Cmd, MediaView, Msg, Shared};
 use crate::notify;
 use crate::power::{PowerEvent, Watcher};
 use crate::settings::{self, Action};
+use crate::setup::{self, Effect, Setup};
 use crate::shelf::{self, Added, Item, Shelf};
 use crate::sound::{self, Sound, Sounds};
 use crate::spring::Spring;
@@ -234,6 +235,10 @@ pub struct App {
     weather_peek_day: Option<i64>,
     weather_refresh_at: Option<Instant>,
     inbox: Arc<Mutex<agenda::Inbox>>,
+    /// The first-run setup while it is open, its background results and the hovered button.
+    setup: Option<Setup>,
+    setup_inbox: Arc<Mutex<setup::Inbox>>,
+    setup_hover: Option<setup::Act>,
     /// Last reported screen brightness (the first report after start-up is only a baseline).
     brightness: Option<u32>,
     /// Caps / Num Lock key pressed: read its new state at this instant.
@@ -282,7 +287,7 @@ impl App {
         let launcher_hotkey_ok = win.register_launcher_hotkey(cfg.launcher_hotkey);
         win.watch_lock_keys(cfg.lock_peek);
         devices::spawn_volume(win.hwnd);
-        let privacy = devices::spawn_privacy(win.hwnd);
+        let privacy = devices::spawn_privacy(win.hwnd, cfg.privacy_poll_secs);
         let bt = devices::spawn_bluetooth(win.hwnd);
         if let Some(dir) = devices::downloads_dir(&cfg.downloads_dir) {
             devices::spawn_downloads(win.hwnd, dir);
@@ -419,6 +424,9 @@ impl App {
             weather_peek_day: None,
             weather_refresh_at: weather_first,
             inbox: Arc::default(),
+            setup: None,
+            setup_inbox: Arc::default(),
+            setup_hover: None,
             lock_check: None,
             brightness: None,
             game_bar: false,
@@ -435,6 +443,9 @@ impl App {
         };
         if !launcher_hotkey_ok {
             app.launcher_hotkey_taken(now);
+        }
+        if !app.cfg.setup_done {
+            app.start_setup();
         }
         Some(app)
     }
@@ -640,7 +651,14 @@ impl App {
                     self.collapse();
                 }
             }
-            let h = if self.expanded && self.sh.pos > EXPANDED.1 * 0.8 {
+            if self.setup.is_some() {
+                let over = self.setup_hit(cx, cy);
+                if over != self.setup_hover {
+                    self.setup_hover = over;
+                    self.dirty = true;
+                }
+            }
+            let h = if self.expanded && self.setup.is_none() && self.sh.pos > EXPANDED.1 * 0.8 {
                 self.hit_at(cx, cy)
             } else {
                 Hit::None
@@ -865,7 +883,12 @@ impl App {
         }
         self.agenda_busy = true;
         self.agenda_try = Some(t);
-        win::spawn_agenda_fetch(self.win.hwnd, self.inbox.clone(), source);
+        win::spawn_agenda_fetch(
+            self.win.hwnd,
+            self.inbox.clone(),
+            source,
+            (self.cfg.google_client_id.clone(), self.cfg.google_client_secret.clone()),
+        );
     }
 
     /// Starts a weather read when a position is set, the island is on screen and the last reading
@@ -901,8 +924,11 @@ impl App {
         if let Some(result) = cal {
             self.agenda_busy = false;
             match result {
-                Some(text) => {
-                    self.agenda_events = agenda::parse(&text, win::local_utc_offset());
+                Some(data) => {
+                    self.agenda_events = match data {
+                        agenda::AgendaData::Ics(text) => agenda::parse(&text, win::local_utc_offset()),
+                        agenda::AgendaData::Events(events) => events,
+                    };
                     self.agenda_ok = Some(t);
                     self.agenda_failed = false;
                 }
@@ -972,12 +998,19 @@ impl App {
         }
         self.agenda_rows_min = t / 60;
         let offset = win::local_utc_offset();
+        let mut last_day = String::new();
         self.agenda_rows = agenda::upcoming(&self.agenda_events, t as i64, offset, 14, 5)
             .into_iter()
-            .map(|o| ui::AgendaRow {
-                when: agenda::when_label(&o, t as i64, offset),
-                running: !o.all_day && o.start <= t as i64 && o.end > t as i64,
-                title: o.title,
+            .map(|o| {
+                let day = agenda::day_label(&o, t as i64, offset);
+                let shown = if day == last_day { String::new() } else { day.clone() };
+                last_day = day;
+                ui::AgendaRow {
+                    day: shown,
+                    time: agenda::time_label(&o, t as i64, offset),
+                    running: !o.all_day && o.start <= t as i64 && o.end > t as i64,
+                    title: o.title,
+                }
             })
             .collect();
     }
@@ -1502,6 +1535,7 @@ impl App {
                 Ev::Download => self.on_downloads(now),
                 Ev::Wifi => self.on_wifi(now),
                 Ev::Agenda => self.on_agenda_data(now),
+                Ev::Setup => self.on_setup_event(),
                 Ev::Bluetooth => self.on_bluetooth(now),
                 Ev::DragEnter => self.on_drag_enter(),
                 Ev::DragLeave => {
@@ -1727,6 +1761,12 @@ impl App {
         self.sounds.stop(); // any click on the island silences a ringing alarm
         if self.lau_open {
             self.on_launcher_down(btn, x, y, now);
+            return;
+        }
+        if self.setup.is_some() && self.expanded {
+            if btn == Btn::Left {
+                self.on_setup_down(x, y, now);
+            }
             return;
         }
         if !self.expanded && btn == Btn::Left && self.hot_rect().contains(x, y) {
@@ -2064,6 +2104,20 @@ impl App {
             self.weather = None;
             self.weather_ok = None;
         }
+        if self.cfg.agenda_source != old.agenda_source
+            || self.cfg.google_client_id != old.google_client_id
+            || self.cfg.google_client_secret != old.google_client_secret
+        {
+            self.agenda_ok = None;
+            self.agenda_try = None;
+            self.agenda_failed = false;
+            self.ensure_agenda(0);
+        }
+        if self.cfg.weather_lat != old.weather_lat || self.cfg.weather_lon != old.weather_lon {
+            self.weather = None;
+            self.weather_ok = None;
+            self.weather_try = None;
+        }
         if self.cfg.agenda_peek && !old.agenda_peek {
             self.update_agenda_alert(Instant::now());
         }
@@ -2153,6 +2207,7 @@ impl App {
             (1usize, "Pin open  (Ctrl+Alt+N)", self.pinned),
             (8, launcher_label.as_str(), false),
             (6, "Open settings", false),
+            (9, "Run setup", false),
             (2, "Start with Windows", autostart),
             (0, "", false),
             (3, "Reload config", false),
@@ -2180,6 +2235,7 @@ impl App {
             }
             5 => unsafe { PostQuitMessage(0) },
             8 => self.open_launcher(Instant::now()),
+            9 => self.start_setup(),
             6 => {
                 self.set_tab(Tab::Settings);
                 if !self.pinned {
@@ -2201,6 +2257,111 @@ impl App {
         if self.cfg.launcher_hotkey.is_none() {
             self.close_launcher(true);
         }
+        if !self.cfg.setup_done && self.setup.is_none() {
+            self.start_setup();
+        }
+    }
+
+    // ---------------------------------------------------------------- setup
+    /// Open the first-run setup: the island expands and stays open until it is finished.
+    fn start_setup(&mut self) {
+        if self.setup.is_some() || self.game_bar {
+            return;
+        }
+        if self.lau_open {
+            self.close_launcher(true);
+        }
+        self.setup = Some(Setup::new());
+        self.setup_hover = None;
+        self.pinned = true;
+        self.expand();
+        self.dirty = true;
+    }
+
+    fn setup_hit(&self, x: f32, y: f32) -> Option<setup::Act> {
+        let s = self.setup.as_ref()?;
+        setup::hit(&s.buttons(&self.cfg, self.geo.content), x, y)
+    }
+
+    /// Save the config after the setup changed it and let the rest of the app follow.
+    fn setup_commit(&mut self, old: &Config) {
+        config::save(&self.cfg);
+        self.apply_config(old);
+        self.dirty = true;
+    }
+
+    fn on_setup_down(&mut self, x: f32, y: f32, now: Instant) {
+        let Some(act) = self.setup_hit(x, y) else { return };
+        self.sounds.ui(Sound::Tick, now);
+        let old = self.cfg.clone();
+        let Some(mut s) = self.setup.take() else { return };
+        let effect = s.act(act, &mut self.cfg);
+        self.setup = Some(s);
+        self.dirty = true;
+        match effect {
+            Some(Effect::Changed) => self.setup_commit(&old),
+            Some(Effect::Location) => devices::spawn_location(self.win.hwnd, self.setup_inbox.clone()),
+            Some(Effect::PasteClientId) => self.paste_client(true, &old),
+            Some(Effect::PasteClientSecret) => self.paste_client(false, &old),
+            Some(Effect::SignIn) => win::spawn_google_signin(
+                self.win.hwnd,
+                self.setup_inbox.clone(),
+                self.cfg.google_client_id.clone(),
+                self.cfg.google_client_secret.clone(),
+            ),
+            Some(Effect::Finish) => {
+                self.setup = None;
+                self.setup_hover = None;
+                self.pinned = false;
+                self.leave_since = None;
+                self.setup_commit(&old);
+            }
+            None => {}
+        }
+    }
+
+    /// Take the OAuth client ID or secret from the clipboard.
+    fn paste_client(&mut self, id: bool, old: &Config) {
+        let text = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).unwrap_or_default();
+        let text = text.trim();
+        let valid = !text.is_empty() && text.len() <= 256 && !text.contains(char::is_whitespace);
+        if !valid {
+            if let Some(s) = self.setup.as_mut() {
+                s.sign = setup::SignState::Failed("Copy the value first, then click again".to_string());
+            }
+            return;
+        }
+        if id {
+            self.cfg.google_client_id = text.to_string();
+        } else {
+            self.cfg.google_client_secret = text.to_string();
+        }
+        if let Some(s) = self.setup.as_mut() {
+            s.sign = setup::SignState::Idle;
+        }
+        self.setup_commit(old);
+    }
+
+    /// A location or sign-in job of the setup finished.
+    fn on_setup_event(&mut self) {
+        let (loc, sign) = {
+            let mut inbox = self.setup_inbox.lock().unwrap_or_else(|e| e.into_inner());
+            (inbox.location.take(), inbox.sign.take())
+        };
+        let old = self.cfg.clone();
+        let mut changed = false;
+        if let Some(s) = self.setup.as_mut() {
+            if let Some(r) = loc {
+                changed |= s.location_result(r, &mut self.cfg);
+            }
+            if let Some(r) = sign {
+                changed |= s.sign_result(r, &mut self.cfg);
+            }
+        }
+        if changed {
+            self.setup_commit(&old);
+        }
+        self.dirty = true;
     }
 
     // ------------------------------------------------------------- launcher
@@ -2812,6 +2973,7 @@ impl App {
             },
             weather: self.weather.as_ref(),
             weather_configured: self.cfg.weather_lat.is_some() && self.cfg.weather_lon.is_some(),
+            setup: self.setup.as_ref().map(|s| ui::SetupScene { state: s, hover: self.setup_hover }),
             launcher: (self.lau_tall && lau_mix > 0.001).then_some(LauncherScene { state: &self.launcher, mix: lau_mix }),
         };
         self.marquee = ui::draw(&mut self.cv, &scene);

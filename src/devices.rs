@@ -11,7 +11,8 @@ use crate::ffi::{
     RRF_RT_REG_QWORD,
 };
 use crate::activity::{consent_active, part_name, Link, Part};
-use crate::win::{WM_APP_BT, WM_APP_DOWNLOAD, WM_APP_PRIVACY, WM_APP_VOLUME, WM_APP_WIFI};
+use crate::win::{WM_APP_BT, WM_APP_DOWNLOAD, WM_APP_PRIVACY, WM_APP_SETUP, WM_APP_VOLUME, WM_APP_WIFI};
+use crate::setup;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::core::{implement, IInspectable, HSTRING};
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
+use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
 use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher};
 use windows::Foundation::Collections::IIterable;
 use windows::Foundation::TypedEventHandler;
@@ -35,6 +37,36 @@ use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
 fn co_init() {
     unsafe { crate::ffi::CoInitializeEx(null_mut(), 0) }; // multithreaded apartment
+}
+
+// ---------------------------------------------------------------- location
+/// Ask Windows for the PC's position once, on a short-lived thread, and report to the setup.
+pub fn spawn_location(hwnd: HANDLE, inbox: Arc<Mutex<setup::Inbox>>) {
+    let _ = std::thread::Builder::new().name("location".into()).stack_size(512 * 1024).spawn(move || {
+        co_init();
+        let result = read_location();
+        inbox.lock().unwrap_or_else(|e| e.into_inner()).location = Some(result);
+        unsafe { PostMessageW(hwnd, WM_APP_SETUP, 0, 0) };
+    });
+}
+
+fn read_location() -> Result<(f32, f32), setup::LocState> {
+    let access = Geolocator::RequestAccessAsync().and_then(|op| op.get());
+    if matches!(access, Ok(GeolocationAccessStatus::Denied)) {
+        return Err(setup::LocState::Denied);
+    }
+    let locator = Geolocator::new().map_err(|_| setup::LocState::Failed)?;
+    let ticks = |secs: i64| windows::Foundation::TimeSpan { Duration: secs * 10_000_000 };
+    let position = locator
+        .GetGeopositionAsyncWithAgeAndTimeout(ticks(600), ticks(15))
+        .and_then(|op| op.get())
+        .map_err(|e| if e.code().0 as u32 == 0x8007_0005 { setup::LocState::Denied } else { setup::LocState::Failed })?;
+    let p = position
+        .Coordinate()
+        .and_then(|c| c.Point())
+        .and_then(|p| p.Position())
+        .map_err(|_| setup::LocState::Failed)?;
+    Ok((p.Latitude as f32, p.Longitude as f32))
 }
 
 // ------------------------------------------------------------------ volume
@@ -175,7 +207,7 @@ fn active_app(root: HANDLE) -> Option<String> {
 }
 
 /// Watches the consent store and posts `WM_APP_PRIVACY` when microphone / camera use changes.
-pub fn spawn_privacy(hwnd: HANDLE) -> Arc<Mutex<InUse>> {
+pub fn spawn_privacy(hwnd: HANDLE, poll_secs: u32) -> Arc<Mutex<InUse>> {
     let shared = Arc::new(Mutex::new(InUse::default()));
     let out = shared.clone();
     let _ = std::thread::Builder::new().name("privacy".into()).stack_size(256 << 10).spawn(move || unsafe {
@@ -205,7 +237,11 @@ pub fn spawn_privacy(hwnd: HANDLE) -> Arc<Mutex<InUse>> {
                 }
             }
             // Missing keys (no app ever asked) or failed watches are retried once a minute.
-            let wait = if armed.contains(&false) { 60_000 } else { u32::MAX };
+            let wait = match poll_secs {
+                0 if armed.contains(&false) => 60_000,
+                0 => u32::MAX,
+                n => n * 1000,
+            };
             let r = WaitForMultipleObjects(2, events.as_ptr(), 0, wait);
             if (r as usize) < armed.len() {
                 armed[r as usize] = false; // WAIT_OBJECT_0 + i: that watch completed

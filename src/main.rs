@@ -7,6 +7,8 @@
 
 mod activity;
 mod agenda;
+mod google;
+mod json;
 mod app;
 mod clip;
 mod config;
@@ -25,6 +27,7 @@ mod notify;
 mod ping;
 mod power;
 mod settings;
+mod setup;
 mod shelf;
 mod sound;
 mod spring;

@@ -14,6 +14,7 @@ use crate::layout::{
 };
 use crate::media::MediaView;
 use crate::settings::{self, Ctl};
+use crate::setup::{self, Setup, Step};
 use crate::shelf::{self, Shelf};
 use crate::sys::Stats;
 use crate::tasks::{self, DueState, Tasks};
@@ -58,7 +59,9 @@ pub enum PeekKind {
 /// One line of the Agenda tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgendaRow {
-    pub when: String,
+    /// Day column; empty when the row belongs to the same day as the one above.
+    pub day: String,
+    pub time: String,
     pub title: String,
     pub running: bool,
 }
@@ -193,6 +196,13 @@ pub struct Scene<'a> {
     pub weather_configured: bool,
     /// The launcher panel while it is open or closing; `None` = the island as usual.
     pub launcher: Option<LauncherScene<'a>>,
+    /// The first-run setup while it is open; it replaces the island's tabs.
+    pub setup: Option<SetupScene<'a>>,
+}
+
+pub struct SetupScene<'a> {
+    pub state: &'a Setup,
+    pub hover: Option<setup::Act>,
 }
 
 /// What the launcher page needs to be painted.
@@ -1032,6 +1042,10 @@ fn draw_eq(cv: &mut Canvas, right: f32, cy: f32, playing: bool, t: f32, color: (
 
 // ----------------------------------------------------------------- expanded
 fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
+    if let Some(s) = &sc.setup {
+        draw_setup(cv, sc, s, a);
+        return false;
+    }
     let g = sc.geo;
     let last = (TAB_COUNT - 1) as f32;
 
@@ -1054,7 +1068,7 @@ fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
     let clip_vis = 1.0 - (sc.tab_pos - 1.0).abs().min(1.0);
     if clip_vis > 0.01 && !sc.clip.is_empty() {
         let al = if sc.hover == Hit::Clear { 0.9 } else { 0.5 };
-        cv.text("Clear", g.clear.x + 4.0, g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, al * clip_vis * a);
+        cv.text("Clear", g.clear.x + 2.0, g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, al * clip_vis * a);
     }
     let timer_vis = 1.0 - (sc.tab_pos - 3.0).abs().min(1.0);
     if timer_vis > 0.01 {
@@ -1064,18 +1078,19 @@ fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
             TimerMode::Reminders => "Reminders",
         };
         let al = if sc.hover == Hit::Clear { 0.9 } else { 0.55 };
-        cv.text(label, g.clear.x + 4.0, g.clear.y + 16.0, 11.5, Weight::Semibold, sc.accent, al * timer_vis * a);
+        let label = cv.fit(label, 10.5, Weight::Semibold, g.clear.w);
+        cv.text(&label, g.clear.x + 2.0, g.clear.y + 16.0, 10.5, Weight::Semibold, sc.accent, al * timer_vis * a);
     }
     // Shelf: "Clear" empties the shelf.
     let tasks_vis = 1.0 - (sc.tab_pos - 4.0).abs().min(1.0);
     if tasks_vis > 0.01 && sc.tasks.done_count() > 0 {
         let al = if sc.hover == Hit::Clear { 0.9 } else { 0.5 };
-        cv.text("Clear done", g.clear.x + 4.0, g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, al * tasks_vis * a);
+        cv.text("Clear", g.clear.x + 2.0, g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, al * tasks_vis * a);
     }
     let shelf_vis = 1.0 - (sc.tab_pos - 6.0).abs().min(1.0);
     if shelf_vis > 0.01 && !sc.shelf.is_empty() {
         let al = if sc.hover == Hit::Clear { 0.9 } else { 0.5 };
-        cv.text("Clear", g.clear.x + 4.0, g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, al * shelf_vis * a);
+        cv.text("Clear", g.clear.x + 2.0, g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, al * shelf_vis * a);
     }
     // Settings: "Back" inside a category (it flashes in the accent colour after a change, which
     // replaces the old "Saved" note), the "Saved" note on the home page.
@@ -1089,7 +1104,7 @@ fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
             }
             cv.text_centered("\u{2039} Back", g.clear.cx(), g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, 0.9 * set_vis * a);
         } else if sc.saved > 0.01 {
-            cv.text("Saved", g.clear.x + 4.0, g.clear.y + 16.0, 11.5, Weight::Semibold, sc.accent, sc.saved * set_vis * a);
+            cv.text("Saved", g.clear.x + 2.0, g.clear.y + 16.0, 11.5, Weight::Semibold, sc.accent, sc.saved * set_vis * a);
         }
     }
 
@@ -1129,17 +1144,23 @@ fn page_agenda(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
         cv.text_centered(&shown, cx, c.y + 64.0, 11.0, Weight::Regular, WHITE, 0.4 * a);
     };
     match sc.agenda_state {
-        AgendaState::NoSource => msg(cv, "No calendar yet", "Set agenda_source in config.ini"),
+        AgendaState::NoSource => msg(cv, "No calendar yet", "Tray menu > Run setup"),
         AgendaState::Loading => msg(cv, "Loading\u{2026}", ""),
-        AgendaState::Failed => msg(cv, "Couldn't read the calendar", "Check agenda_source in config.ini"),
+        AgendaState::Failed => msg(cv, "Couldn't read the calendar", "Check the address in agenda_source (config.ini)"),
         AgendaState::Ready if sc.agenda_rows.is_empty() => msg(cv, "Nothing coming up", "The next two weeks are clear"),
         AgendaState::Ready => {
+            let (day_w, time_w) = (62.0, 44.0);
+            let tx = x0 + day_w + time_w + 8.0;
             for (i, row) in sc.agenda_rows.iter().enumerate() {
                 let base = c.y + 17.0 + i as f32 * 22.0;
-                let when_col = if row.running { sc.accent } else { WHITE };
-                let when = cv.fit(&row.when, 11.0, Weight::Semibold, list_w * 0.5);
-                cv.text(&when, x0, base, 11.0, Weight::Semibold, when_col, (if row.running { 0.95 } else { 0.55 }) * a);
-                let tx = x0 + cv.text_width(&when, 11.0, Weight::Semibold).max(64.0) + 10.0;
+                if i > 0 && !row.day.is_empty() {
+                    cv.fill_rrect(Rect::new(x0, base - 18.0, list_w, 1.0), 0.5, white(0.06 * a));
+                }
+                let day = cv.fit(&row.day, 11.0, Weight::Semibold, day_w - 6.0);
+                cv.text(&day, x0, base, 11.0, Weight::Semibold, WHITE, 0.8 * a);
+                let (time_col, time_al) = if row.running { (sc.accent, 0.95) } else { (WHITE, 0.5) };
+                let time = cv.fit(&row.time, 11.0, Weight::Regular, time_w);
+                cv.text(&time, x0 + day_w, base, 11.0, Weight::Regular, time_col, time_al * a);
                 let title = cv.fit(&row.title, 12.5, Weight::Regular, (x0 + list_w - tx).max(20.0));
                 cv.text(&title, tx, base, 12.5, Weight::Regular, WHITE, 0.9 * a);
             }
@@ -2051,6 +2072,66 @@ fn draw_clip_icon(cv: &mut Canvas, cx: f32, cy: f32, a: f32, accent: (u8, u8, u8
 }
 
 /// Thumbtack: lit with the accent colour while the island is pinned open.
+/// The first-run setup: a title, the current step's controls and the Back / Next row.
+fn draw_setup(cv: &mut Canvas, sc: &Scene, s: &SetupScene, a: f32) {
+    let c = sc.geo.content;
+    let st = s.state;
+    cv.text(st.title(), c.x + 14.0, c.y + 16.0, 14.0, Weight::Semibold, WHITE, a);
+    let hint = format!("Setup \u{b7} {} / {}", st.step + 1, setup::STEPS.len());
+    let w = cv.text_width(&hint, 10.5, Weight::Regular);
+    cv.text(&hint, c.right() - 14.0 - w, c.y + 16.0, 10.5, Weight::Regular, WHITE, 0.4 * a);
+
+    let buttons = st.buttons(sc.cfg, c);
+    for b in &buttons {
+        let hov = s.hover == Some(b.act) && b.enabled;
+        let (fill, text) = if b.on && !matches!(b.act, setup::Act::Next | setup::Act::Finish) {
+            (rgba(sc.accent, if hov { 0.42 } else { 0.30 }), WHITE)
+        } else if matches!(b.act, setup::Act::Next | setup::Act::Finish) {
+            (rgba(sc.accent, if hov { 0.95 } else { 0.80 }), WHITE)
+        } else {
+            (white(if hov { 0.17 } else { 0.09 }), WHITE)
+        };
+        let k = if b.enabled { 1.0 } else { 0.35 };
+        cv.fill_rrect(b.rect, (b.rect.h * 0.5).min(12.0), scale_alpha(fill, k * a));
+        let shown = cv.fit(&b.label, 11.5, Weight::Semibold, b.rect.w - 8.0);
+        cv.text_centered(&shown, b.rect.cx(), b.rect.cy() + 4.2, 11.5, Weight::Semibold, text, k * a);
+    }
+
+    let lines = st.status(sc.cfg);
+    match st.current() {
+        Step::Size => {
+            for (col, (label, value)) in [("Island size", sc.cfg.ui_scale), ("Text size", sc.cfg.text_scale)].into_iter().enumerate() {
+                let cx = c.x + c.w * (0.25 + 0.5 * col as f32);
+                cv.text_centered(label, cx, c.y + 46.0, 11.0, Weight::Regular, WHITE, 0.55 * a);
+                cv.text_centered(&format!("{value}%"), cx, c.y + 72.0, 13.0, Weight::Semibold, WHITE, a);
+            }
+        }
+        Step::Location => {
+            let t = cv.fit(&lines[0], 11.0, Weight::Regular, c.w - 28.0);
+            cv.text(&t, c.x + 14.0, c.y + 82.0, 11.0, Weight::Regular, WHITE, 0.55 * a);
+        }
+        Step::Google => {
+            for (i, l) in lines.iter().enumerate() {
+                let t = cv.fit(l, 10.5, Weight::Regular, c.w - 28.0);
+                cv.text(&t, c.x + 14.0, c.y + 72.0 + 11.0 * i as f32, 10.5, Weight::Regular, WHITE, (0.6 - 0.1 * i as f32) * a);
+            }
+        }
+        Step::Peeks => {
+            cv.text("Quick notices that slide out of the island", c.x + 14.0, c.y + 82.0, 10.5, Weight::Regular, WHITE, 0.45 * a);
+        }
+        Step::Done => {
+            cv.text_centered("You're ready to go", c.cx(), c.y + 50.0, 14.0, Weight::Semibold, WHITE, a);
+            for l in &lines {
+                cv.text_centered(l, c.cx(), c.y + 68.0, 11.0, Weight::Regular, WHITE, 0.5 * a);
+            }
+        }
+    }
+}
+
+fn scale_alpha(c: Color, k: f32) -> Color {
+    Color::from_rgba(c.red(), c.green(), c.blue(), (c.alpha() * k).clamp(0.0, 1.0)).unwrap_or(c)
+}
+
 fn draw_pin(cv: &mut Canvas, r: Rect, on: bool, hover: bool, accent: (u8, u8, u8), a: f32) {
     let (cx, cy) = (r.cx(), r.cy());
     if hover {

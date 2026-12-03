@@ -46,6 +46,8 @@ features = [
     "Devices_Enumeration",
     # Wi-Fi connect / disconnect peeks (network status event, SSID, link speed).
     "Networking_Connectivity",
+    # First-run setup: the PC's position for the weather.
+    "Devices_Geolocation",
     # Volume peek: IAudioEndpointVolumeCallback (COM, implemented with #[implement]).
     "implement",
     "Win32_Foundation",
