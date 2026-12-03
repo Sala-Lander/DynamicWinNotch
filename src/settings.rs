@@ -72,6 +72,8 @@ pub enum Id {
     ShelfPeek,
     ShelfMode,
     ShelfExpire,
+    NearbyPin,
+    NearbyFolder,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +89,8 @@ pub enum Ctl {
     Chips(&'static [&'static str]),
     /// Plain buttons (no selected state).
     Buttons(&'static [&'static str]),
+    /// A text field: clicking the row (or the field) starts editing in place.
+    Text,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -96,7 +100,7 @@ pub struct Row {
     pub ctl: Ctl,
 }
 
-pub const ROWS: [Row; 45] = [
+pub const ROWS: [Row; 47] = [
     Row { id: Id::ExpandOn, label: "Expand on", ctl: Ctl::Seg(&["Hover", "Click"]) },
     Row { id: Id::Style, label: "Style", ctl: Ctl::Seg(&["Notch", "Island"]) },
     Row { id: Id::Accent, label: "Accent colour", ctl: Ctl::Swatch },
@@ -142,6 +146,8 @@ pub const ROWS: [Row; 45] = [
     Row { id: Id::ShelfPeek, label: "Open shelf on file drag", ctl: Ctl::Toggle },
     Row { id: Id::ShelfMode, label: "Shelf keeps", ctl: Ctl::Seg(&["Links", "Copies"]) },
     Row { id: Id::ShelfExpire, label: "Shelf clears", ctl: Ctl::Seg(&["Never", "1 h", "1 d", "Quit"]) },
+    Row { id: Id::NearbyPin, label: "Nearby PIN", ctl: Ctl::Text },
+    Row { id: Id::NearbyFolder, label: "Received files", ctl: Ctl::Text },
 ];
 
 /// The row definition for an id.
@@ -281,6 +287,8 @@ pub fn rows_of(cat: Cat, c: &Config) -> RowList {
             }
         }
         Cat::Data => RowList::from(&[
+            Id::NearbyPin,
+            Id::NearbyFolder,
             Id::ClipImages,
             Id::Privacy,
             Id::HistorySize,
@@ -477,6 +485,10 @@ pub fn sub_rects(ctl: Ctl, right: f32, y: f32) -> ([Rect; 8], usize) {
             }
             n
         }
+        Ctl::Text => {
+            out[0] = Rect::new(right - 150.0, ty, 150.0, CTL_H);
+            1
+        }
     };
     (out, n)
 }
@@ -489,7 +501,7 @@ pub fn hit(row: &Row, right: f32, row_y: f32, x: f32, y: f32) -> Option<usize> {
             return Some(i);
         }
     }
-    if row.ctl == Ctl::Toggle && y >= row_y && y < row_y + ROW_H {
+    if matches!(row.ctl, Ctl::Toggle | Ctl::Text) && y >= row_y && y < row_y + ROW_H {
         return Some(0);
     }
     None
@@ -600,6 +612,51 @@ pub fn swatch_selected(c: &Config) -> Option<usize> {
     match c.accent {
         None => Some(0),
         Some(a) => ACCENTS.iter().position(|&x| x == a).map(|i| i + 1),
+    }
+}
+
+/// Raw value of a text row, as the editor starts with it.
+pub fn text_value(id: Id, c: &Config) -> String {
+    match id {
+        Id::NearbyPin => c.nearby_pin.clone(),
+        Id::NearbyFolder => c.nearby_folder.clone(),
+        _ => String::new(),
+    }
+}
+
+/// What an empty text row shows: it is a valid value, not a missing one.
+pub fn text_hint(id: Id) -> &'static str {
+    match id {
+        Id::NearbyPin => "open",
+        Id::NearbyFolder => "Downloads\\Notch Island",
+        _ => "",
+    }
+}
+
+/// Characters a text row accepts while typing.
+pub fn text_accepts(id: Id, c: char) -> bool {
+    match id {
+        Id::NearbyPin => c.is_ascii_digit(),
+        Id::NearbyFolder => !c.is_control(),
+        _ => false,
+    }
+}
+
+/// Longest value a text row holds.
+pub fn text_max(id: Id) -> usize {
+    match id {
+        Id::NearbyPin => 12,
+        Id::NearbyFolder => 260,
+        _ => 0,
+    }
+}
+
+/// What a text row stores after editing: digits only for the PIN, a trimmed path otherwise.
+pub fn text_store(id: Id, s: &str) -> String {
+    match id {
+        Id::NearbyPin => s.chars().filter(|c| c.is_ascii_digit()).take(12).collect(),
+        Id::NearbyFolder => s.trim().chars().take(260).collect(),
+        _ => s.to_string(),
     }
 }
 
@@ -744,6 +801,8 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
         Id::Autostart => return Action::Autostart(!autostart),
         Id::ConfigFile => return if sub == 0 { Action::OpenConfig } else { Action::Reload },
         Id::SoundFiles => return if sub == 0 { Action::OpenSounds } else { Action::Reload },
+        // Text rows are edited in the island itself; the app stores the typed value.
+        Id::NearbyPin | Id::NearbyFolder => {}
     }
     if *c != before {
         Action::Changed
@@ -827,7 +886,7 @@ mod tests {
         assert_eq!(rows_of(Cat::Sounds, &c).as_slice(), &[Id::SoundsOn]);
         // Focus (game bar on), General, Sounds and Data scroll; Look and the Peeks grid fit exactly.
         assert_eq!(Page::new(Some(Cat::Look), &c).max_scroll(), 2.0);
-        assert_eq!(Page::new(Some(Cat::Data), &c).max_scroll(), 2.0);
+        assert_eq!(Page::new(Some(Cat::Data), &c).max_scroll(), 4.0);
         assert_eq!(Page::new(Some(Cat::General), &c).max_scroll(), 5.0);
         assert_eq!(Page::new(Some(Cat::Peeks), &c).max_scroll(), 0.0);
         assert_eq!(Page::new(None, &c).max_scroll(), 0.0);

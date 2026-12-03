@@ -25,6 +25,7 @@ use crate::{agenda, weather};
 use crate::activity::{self, Device, Downloads, Link, Wifi, WifiEvent};
 use crate::devices::{self, BtEvent, InUse};
 use crate::media::{self, Cmd, MediaView, Msg, Shared};
+use crate::nearby;
 use crate::notify;
 use crate::power::{PowerEvent, Watcher};
 use crate::settings::{self, Action};
@@ -122,6 +123,9 @@ pub struct App {
     shelf_target: f32,
     /// Settings tab: the open category (`None` = the home page with the category cards).
     settings_cat: Option<settings::Cat>,
+    /// The Settings text row being edited (Nearby PIN / receive folder).
+    edit_setting: Option<settings::Id>,
+    edit_text: String,
     flash: Option<(usize, Instant)>,
     /// Built-in and user sounds (`sound.rs`).
     sounds: Sounds,
@@ -132,6 +136,23 @@ pub struct App {
     drag_over: bool,
     /// Shelf tile that was pressed and not yet released / dragged: (index, pointer at press).
     tile_press: Option<(usize, (f32, f32))>,
+    /// Nearby rail: the discovered LocalSend devices, the worker's shared list and the transfer.
+    nearby: Vec<nearby::Device>,
+    nearby_shared: Arc<Mutex<nearby::Shared>>,
+    nearby_transfer: Arc<Mutex<Option<nearby::Transfer>>>,
+    nearby_view: Option<nearby::Transfer>,
+    /// A transfer arriving right now, and the PIN peers must type (both from the worker).
+    nearby_in: Option<nearby::Incoming>,
+    /// A transfer asking to be accepted.
+    nearby_ask: Option<nearby::Ask>,
+    nearby_pin: String,
+    /// Digits typed into the rail's PIN field while a receiver asks for one.
+    pin_input: String,
+    nearby_started: bool,
+    /// While a shelf tile is held: the device row under the pointer, if any.
+    tile_drag_to: Option<usize>,
+    /// Device row under an external file drag.
+    drag_device: Option<usize>,
 
     media: MediaView,
     media_tx: Sender<Msg>,
@@ -228,6 +249,19 @@ pub struct App {
     /// Rows of the Agenda tab and the minute they were computed for.
     agenda_rows: Vec<ui::AgendaRow>,
     agenda_rows_min: u64,
+    // ---- Agenda tab's month planner (`ui::AgendaView`)
+    agenda_view: ui::AgendaView,
+    agenda_year: i64,
+    agenda_month: i64,
+    agenda_day: i64,
+    /// The day the month planner's side panel shows (selected by a click on a cell).
+    agenda_sel: i64,
+    agenda_cells: Vec<agenda::MonthDay>,
+    agenda_month_title: String,
+    agenda_day_title: String,
+    agenda_day_rows: Vec<ui::AgendaRow>,
+    agenda_day_more: usize,
+    agenda_view_min: u64,
     weather: Option<weather::Weather>,
     weather_ok: Option<u64>,
     weather_try: Option<u64>,
@@ -308,6 +342,7 @@ impl App {
         let sounds = Sounds::new(&cfg);
         let shelf = load_shelf(&cfg);
         let agenda_first = (cfg.agenda_peek && agenda::source_of(&cfg.agenda_source) != agenda::Source::None).then(Instant::now);
+        let (agenda_year, agenda_month, agenda_day) = agenda::civil_from_days((unix_now() as i64 + win::local_utc_offset()).div_euclid(86_400));
         let weather_first = (cfg.weather_peek && cfg.weather_lat.is_some() && cfg.weather_lon.is_some()).then(Instant::now);
         let mut app = App {
             geo: layout::geo(cfg.style),
@@ -338,11 +373,24 @@ impl App {
             sscroll_target: 0.0,
             shelf_target: 0.0,
             settings_cat: None,
+            edit_setting: None,
+            edit_text: String::new(),
             flash: None,
             sounds,
             shelf,
             drag_over: false,
             tile_press: None,
+            nearby: Vec::new(),
+            nearby_shared: Arc::default(),
+            nearby_transfer: Arc::default(),
+            nearby_view: None,
+            nearby_in: None,
+            nearby_ask: None,
+            nearby_pin: String::new(),
+            pin_input: String::new(),
+            nearby_started: false,
+            tile_drag_to: None,
+            drag_device: None,
             media: MediaView::new(),
             media_tx,
             media_shared,
@@ -417,6 +465,17 @@ impl App {
             agenda_refresh_at: agenda_first,
             agenda_rows: Vec::new(),
             agenda_rows_min: u64::MAX,
+            agenda_view: ui::AgendaView::List,
+            agenda_year,
+            agenda_month,
+            agenda_day,
+            agenda_sel: agenda_day,
+            agenda_cells: Vec::new(),
+            agenda_month_title: String::new(),
+            agenda_day_title: String::new(),
+            agenda_day_rows: Vec::new(),
+            agenda_day_more: 0,
+            agenda_view_min: u64::MAX,
             weather: None,
             weather_ok: None,
             weather_try: None,
@@ -447,6 +506,9 @@ impl App {
         if !app.cfg.setup_done {
             app.start_setup();
         }
+        // Discovery and the receive server run even before the Shelf tab is opened, so files can
+        // arrive while the island is collapsed.
+        app.ensure_nearby();
         Some(app)
     }
 
@@ -643,7 +705,9 @@ impl App {
             }
         } else {
             let zone = self.geo.pill.inflate(10.0);
-            if self.pinned || zone.contains(cx, cy) {
+            // A transfer waiting for Accept / Decline keeps the island open, even when the
+            // pointer is not on it: otherwise the question would disappear unanswered.
+            if self.pinned || self.nearby_ask.is_some() || zone.contains(cx, cy) {
                 self.leave_since = None;
             } else {
                 let since = *self.leave_since.get_or_insert(now);
@@ -686,7 +750,49 @@ impl App {
             _ => (self.scroll_s.pos, self.clip.len()),
         };
         let page = settings::Page::new(self.settings_cat, &self.cfg);
-        layout::hit_test(&self.geo, self.tab, x, y, scroll, rows, &page)
+        // The incoming card covers the tile strip; its buttons win over anything under them.
+        if self.tab == Tab::Shelf && self.nearby_ask.is_some() {
+            let a = layout::ask_geo(self.geo.content);
+            if a.accept.contains(x, y) {
+                return Hit::AskAccept;
+            }
+            if a.decline.contains(x, y) {
+                return Hit::AskDecline;
+            }
+            if a.card.contains(x, y) {
+                return Hit::Body;
+            }
+        }
+        let hit = layout::hit_test(&self.geo, self.tab, x, y, scroll, rows, &page);
+        if self.tab != Tab::Agenda || hit != Hit::Body {
+            return hit;
+        }
+        // The Agenda tab reuses the header's left slot for the month planner and adds controls of
+        // its own; the layout stays the single source of truth for where they are.
+        if self.geo.clear.contains(x, y) && self.agenda_state() != ui::AgendaState::NoSource {
+            return Hit::AgendaMonth;
+        }
+        if self.agenda_can_connect() && layout::agenda_connect_rect(self.geo.content).contains(x, y) {
+            return Hit::AgendaConnect;
+        }
+        if self.agenda_view == ui::AgendaView::Month {
+            let g = layout::agenda_geo(self.geo.content, agenda::weeks(&self.agenda_cells));
+            if g.prev.contains(x, y) {
+                return Hit::AgendaPrev;
+            }
+            if g.next.contains(x, y) {
+                return Hit::AgendaNext;
+            }
+            for (i, r) in g.cells.iter().enumerate() {
+                if r.contains(x, y) && self.agenda_cells.get(i).is_some_and(|c| c.day != 0) {
+                    return Hit::AgendaDay(i);
+                }
+            }
+            if g.panel.contains(x, y) {
+                return Hit::AgendaOpenDay;
+            }
+        }
+        hit
     }
 
     fn expand(&mut self) {
@@ -706,6 +812,7 @@ impl App {
         }
         if self.tab == Tab::Shelf {
             self.shelf_prune();
+            self.ensure_nearby();
         }
         if self.tab == Tab::Agenda {
             self.refresh_agenda_view();
@@ -713,6 +820,9 @@ impl App {
     }
 
     fn collapse(&mut self) {
+        self.edit_setting = None;
+        // Closing the island declines a transfer that was waiting for an answer.
+        self.answer_incoming(false);
         self.expanded = false;
         self.sounds.ui(Sound::Close, Instant::now());
         self.hover = Hit::None;
@@ -734,6 +844,12 @@ impl App {
     fn set_tab(&mut self, t: Tab) {
         if t == self.tab {
             return;
+        }
+        if t != Tab::Settings {
+            self.edit_setting = None;
+        }
+        if t == Tab::Shelf {
+            self.ensure_nearby();
         }
         if self.tab == Tab::Clipboard {
             self.search_active = false; // leaving the tab drops the search box's keyboard focus
@@ -804,6 +920,7 @@ impl App {
     /// Open a Settings category (`None` = back to the cards) from the top.
     fn open_settings_cat(&mut self, cat: Option<settings::Cat>) {
         self.settings_cat = cat;
+        self.edit_setting = None;
         self.sscroll_target = 0.0;
         self.sscroll_s.snap(0.0);
         self.hover = Hit::None;
@@ -912,6 +1029,162 @@ impl App {
         self.ensure_agenda(300);
         self.ensure_weather();
         self.agenda_rows_min = u64::MAX;
+        self.agenda_view_min = u64::MAX;
+    }
+
+    /// Starts a calendar read unless none is configured, one is running, or the last good read
+    /// is younger than `max_age` seconds.
+    fn agenda_state(&self) -> ui::AgendaState {
+        if agenda::source_of(&self.cfg.agenda_source) == agenda::Source::None {
+            ui::AgendaState::NoSource
+        } else if self.agenda_ok.is_none() {
+            if self.agenda_failed {
+                ui::AgendaState::Failed
+            } else {
+                ui::AgendaState::Loading
+            }
+        } else {
+            ui::AgendaState::Ready
+        }
+    }
+
+    /// No calendar at all, or a Google sign-in that stopped working: the Agenda tab offers
+    /// "Connect Google" (or "Reconnect") instead of a dead end.
+    fn agenda_can_connect(&self) -> bool {
+        let source = agenda::source_of(&self.cfg.agenda_source);
+        source == agenda::Source::None || (source == agenda::Source::Google && self.agenda_failed)
+    }
+
+    /// "Connect Google" in the Agenda tab: the wizard opens at its Google step, so the user never
+    /// has to find the tray menu or the config file. With the OAuth client already saved, the
+    /// sign-in starts immediately; otherwise the same step explains the one-time client first.
+    fn connect_google(&mut self, now: Instant) {
+        if self.setup.is_some() || self.game_bar {
+            return;
+        }
+        let ready = !self.cfg.google_client_id.is_empty() && !self.cfg.google_client_secret.is_empty();
+        let mut s = Setup::at(setup::Step::Google);
+        if ready {
+            s.sign = setup::SignState::Waiting;
+            win::spawn_google_signin(
+                self.win.hwnd,
+                self.setup_inbox.clone(),
+                self.cfg.google_client_id.clone(),
+                self.cfg.google_client_secret.clone(),
+            );
+        }
+        self.setup = Some(s);
+        self.setup_hover = None;
+        self.peek = None;
+        self.pinned = true;
+        self.expand();
+        self.sounds.ui(Sound::Open, now);
+        self.dirty = true;
+    }
+
+    /// Header button of the Agenda tab: list -> month planner -> back.
+    fn agenda_toggle_month(&mut self) {
+        match self.agenda_view {
+            ui::AgendaView::List => {
+                let t = unix_now() as i64 + win::local_utc_offset();
+                let (y, m, d) = agenda::civil_from_days(t.div_euclid(86_400));
+                self.agenda_year = y;
+                self.agenda_month = m;
+                self.agenda_day = d;
+                self.agenda_sel = d;
+                self.agenda_view = ui::AgendaView::Month;
+            }
+            ui::AgendaView::Month => self.agenda_view = ui::AgendaView::List,
+            ui::AgendaView::Day => {
+                // Back to the grid with the day that was open selected.
+                self.agenda_sel = self.agenda_day;
+                self.agenda_view = ui::AgendaView::Month;
+            }
+        }
+        self.agenda_view_min = u64::MAX;
+        self.dirty = true;
+    }
+
+    fn agenda_shift_month(&mut self, delta: i64) {
+        let mut year = self.agenda_year;
+        let mut month = self.agenda_month + delta;
+        while month < 1 {
+            month += 12;
+            year -= 1;
+        }
+        while month > 12 {
+            month -= 12;
+            year += 1;
+        }
+        self.agenda_year = year;
+        self.agenda_month = month;
+        // Keep today selected when the new month is the current one; otherwise start at the 1st.
+        let today = unix_now() as i64 + win::local_utc_offset();
+        let (ty, tm, td) = agenda::civil_from_days(today.div_euclid(86_400));
+        self.agenda_sel = if (ty, tm) == (year, month) { td } else { 1 };
+        self.agenda_view = ui::AgendaView::Month;
+        self.agenda_view_min = u64::MAX;
+        self.dirty = true;
+    }
+
+    /// A click on a day cell: show that day in the panel beside the grid.
+    fn agenda_pick_day(&mut self, i: usize) {
+        let Some(cell) = self.agenda_cells.get(i) else { return };
+        if cell.day == 0 {
+            return;
+        }
+        self.agenda_sel = cell.day as i64;
+        self.agenda_view_min = u64::MAX;
+        self.dirty = true;
+    }
+
+    /// A click on the day panel: the full list for the selected day.
+    fn agenda_open_day(&mut self) {
+        self.agenda_day = self.agenda_sel;
+        self.agenda_view = ui::AgendaView::Day;
+        self.agenda_view_min = u64::MAX;
+        self.dirty = true;
+    }
+
+    /// Month cells and the day list, rebuilt when the minute changes or after a click.
+    fn agenda_view_now(&mut self) {
+        if self.agenda_view == ui::AgendaView::List {
+            return;
+        }
+        let t = unix_now();
+        if self.agenda_view_min == t / 60 {
+            return;
+        }
+        self.agenda_view_min = t / 60;
+        let offset = win::local_utc_offset();
+        self.agenda_month_title = agenda::month_title(self.agenda_year, self.agenda_month);
+        self.agenda_cells = agenda::month_grid(&self.agenda_events, self.agenda_year, self.agenda_month, t as i64, offset);
+        if self.agenda_view == ui::AgendaView::List {
+            return;
+        }
+        // The month view's panel and the day view share this block; only the chosen day differs.
+        let day = if self.agenda_view == ui::AgendaView::Day { self.agenda_day } else { self.agenda_sel };
+        self.agenda_day_rows.clear();
+        self.agenda_day_more = 0;
+        let days = agenda::days_from_civil(self.agenda_year, self.agenda_month, day);
+        self.agenda_day_title = agenda::date_title(days);
+        let occs = agenda::on_day(
+            &self.agenda_events,
+            self.agenda_year,
+            self.agenda_month,
+            day,
+            offset,
+            9,
+        );
+        self.agenda_day_more = occs.len().saturating_sub(4);
+        for o in occs.into_iter().take(4) {
+            self.agenda_day_rows.push(ui::AgendaRow {
+                day: String::new(),
+                time: agenda::time_label(&o, t as i64, offset),
+                running: !o.all_day && o.start <= t as i64 && o.end > t as i64,
+                title: o.title,
+            });
+        }
     }
 
     /// A calendar or weather fetch finished.
@@ -1521,6 +1794,7 @@ impl App {
                 Ev::Key(vk) => self.on_search_key(vk),
                 Ev::LostFocus => {
                     self.search_active = false;
+                    self.edit_setting = None;
                     // Clicking another window (or Alt+Tab) closes the launcher; a stray focus
                     // message while this window still owns the keyboard does not.
                     if self.lau_open && !self.win.is_foreground() {
@@ -1538,15 +1812,31 @@ impl App {
                 Ev::Setup => self.on_setup_event(),
                 Ev::Bluetooth => self.on_bluetooth(now),
                 Ev::DragEnter => self.on_drag_enter(),
+                Ev::DragOver => {
+                    let (x, y) = self.win.cursor_logical();
+                    let over = self.device_at(x, y);
+                    if over != self.drag_device {
+                        self.drag_device = over;
+                        self.dirty = true;
+                    }
+                }
                 Ev::DragLeave => {
                     self.drag_over = false;
+                    self.drag_device = None;
                     self.dirty = true;
                 }
                 Ev::Dropped => {
                     self.drag_over = false;
+                    self.drag_device = None;
                     let files = win::take_dropped();
-                    self.shelf_add(files, now);
+                    let (x, y) = self.win.cursor_logical();
+                    // Right side: a device row sends the files; anywhere else they wait on the shelf.
+                    match self.device_at(x, y) {
+                        Some(d) => self.nearby_send_paths(files, d),
+                        None => self.shelf_add(files, now),
+                    }
                 }
+                Ev::Nearby => self.on_nearby(),
             }
         }
     }
@@ -1649,31 +1939,235 @@ impl App {
         }
     }
 
-    /// A pressed shelf tile becomes a click (release in place: open the file) or a drag-out
-    /// (the pointer moved with the button held: hand the file to whatever app is under it).
+    /// A pressed shelf tile becomes a click (release in place: open the file), a drop on a Nearby
+    /// device (release over its row: send it) or a drag-out (the pointer leaves the island with the
+    /// button still held: hand the file to whatever app is under it).
     fn update_tile_press(&mut self, now: Instant) {
         let Some((i, down)) = self.tile_press else { return };
+        let moved = shelf::drag_started(down, self.cursor);
         let released = !win::lmb_down();
-        if !released && !shelf::drag_started(down, self.cursor) {
+        if !moved && !released {
+            return;
+        }
+        let over_device = self.device_at(self.cursor.0, self.cursor.1);
+        if !released {
+            if let Some(d) = over_device {
+                if self.tile_drag_to != Some(d) {
+                    self.tile_drag_to = Some(d);
+                    self.dirty = true;
+                }
+                return;
+            }
+            if self.geo.pill.inflate(10.0).contains(self.cursor.0, self.cursor.1) {
+                return; // still inside the island: an internal drag
+            }
+            // Left the island: from here the OS drag-and-drop takes over.
+            self.tile_press = None;
+            self.tile_drag_to = None;
+            if let Some(it) = self.shelf.get(i).cloned() {
+                if Path::new(&it.path).exists() {
+                    win::drag_out(&it.path);
+                } else {
+                    self.shelf_remove(i);
+                }
+            }
+            self.dirty = true;
             return;
         }
         self.tile_press = None;
+        if let Some(d) = over_device.or(self.tile_drag_to.take()) {
+            self.nearby_send_tile(i, d);
+            return;
+        }
         let Some(it) = self.shelf.get(i).cloned() else { return };
         if !Path::new(&it.path).exists() {
             self.shelf_remove(i);
             return;
         }
-        if released {
-            self.sounds.ui(Sound::Tick, now);
-            win::open_in_editor(Path::new(&it.path));
-        } else {
-            win::drag_out(&it.path);
-            self.dirty = true;
+        if moved {
+            self.dirty = true; // let go inside the island without a device: nothing to do
+            return;
         }
+        self.sounds.ui(Sound::Tick, now);
+        win::open_in_editor(Path::new(&it.path));
+    }
+
+    // ----------------------------------------------------------------- nearby
+    /// Start the LocalSend worker the first time the Shelf tab is shown. It also receives, so
+    /// the worker is started from the first expansion rather than only when a transfer starts.
+    fn ensure_nearby(&mut self) {
+        self.on_nearby();
+        if self.nearby_started {
+            return;
+        }
+        self.nearby_started = true;
+        win::spawn_nearby(
+            self.win.hwnd,
+            self.nearby_shared.clone(),
+            self.cfg.nearby_pin.clone(),
+            self.cfg.nearby_folder.clone(),
+        );
+    }
+
+    /// Take over the worker's device list, transfer state and anything that arrived.
+    fn on_nearby(&mut self) {
+        let had_pin = self.nearby_view.as_ref().is_some_and(|t| t.pin.is_some());
+        let had_ask = self.nearby_ask.is_some();
+        let (devices, received, incoming, pin, ask) = {
+            let mut g = self.nearby_shared.lock().unwrap_or_else(|e| e.into_inner());
+            (g.devices.clone(), std::mem::take(&mut g.received), g.incoming.clone(), g.pin.clone(), g.ask.clone())
+        };
+        self.nearby = devices;
+        self.nearby.sort_by_key(|d| d.alias.to_lowercase());
+        self.nearby_view = self.nearby_transfer.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.nearby_in = incoming;
+        self.nearby_ask = ask;
+        self.nearby_pin = pin;
+        if self.nearby_view.as_ref().is_some_and(|t| t.pin.is_none()) {
+            self.pin_input.clear();
+        }
+        // A receiver asking for a PIN opens the shelf and takes the keyboard, so the digits land
+        // in the field without the user hunting for it.
+        if !had_pin && self.nearby_view.as_ref().is_some_and(|t| t.pin.is_some()) {
+            // The rail's PIN field is modal: a Settings text row must not eat the digits.
+            self.edit_setting = None;
+            self.set_tab(Tab::Shelf);
+            self.expand();
+            self.win.focus_for_typing();
+        }
+        // A transfer asking to come in needs the card visible.
+        if !had_ask && self.nearby_ask.is_some() {
+            self.set_tab(Tab::Shelf);
+            self.expand();
+        }
+        if self.drag_device.is_some_and(|i| i >= self.nearby.len()) {
+            self.drag_device = None;
+        }
+        if !received.is_empty() {
+            self.received_to_shelf(received);
+        }
+        self.dirty = true;
+    }
+
+    /// A transfer that finished arriving is one folder; put it on the shelf as a tile.
+    fn received_to_shelf(&mut self, paths: Vec<String>) {
+        let t = unix_now();
+        let mut added = 0;
+        for p in paths {
+            let Some(item) = shelf::scan(Path::new(&p), t) else { continue };
+            if let Added::New(_) = self.shelf.add(item) {
+                added += 1;
+            }
+        }
+        if added > 0 {
+            save_shelf(&self.shelf);
+            self.shelf_target = shelf::max_scroll(self.shelf.len());
+            self.sounds.ui(Sound::Shelf, Instant::now());
+            if self.expanded {
+                self.set_tab(Tab::Shelf);
+            }
+        }
+    }
+
+    /// Accept or decline the transfer waiting in the incoming card.
+    fn answer_incoming(&mut self, yes: bool) {
+        let Some(ask) = self.nearby_ask.take() else { return };
+        if yes {
+            ask.gate.reply(true);
+        } else {
+            ask.gate.cancel();
+        }
+        // The worker still holds its copy: clear it so a repaint cannot show the card again while
+        // the waiting request finishes. Only our own question, not one a later sender put there.
+        {
+            let mut g = self.nearby_shared.lock().unwrap_or_else(|e| e.into_inner());
+            if g.ask.as_ref().is_some_and(|current| current.gate.same(&ask.gate)) {
+                g.ask = None;
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// True while the rail is waiting for a PIN from the keyboard.
+    fn pin_prompt(&self) -> bool {
+        self.expanded
+            && self.tab == Tab::Shelf
+            && self.nearby_view.as_ref().is_some_and(|t| t.pin.is_some())
+    }
+
+    fn nearby_pin_key(&mut self, vk: usize) -> bool {
+        if !self.pin_prompt() {
+            return false;
+        }
+        match vk {
+            VK_BACK => {
+                self.pin_input.pop();
+            }
+            VK_ESCAPE => {
+                if let Some(g) = self.nearby_view.as_ref().and_then(|t| t.pin.as_ref()) {
+                    g.cancel();
+                }
+                self.pin_input.clear();
+            }
+            VK_RETURN => {
+                let pin = std::mem::take(&mut self.pin_input);
+                if !pin.is_empty() {
+                    if let Some(g) = self.nearby_view.as_ref().and_then(|t| t.pin.as_ref()) {
+                        g.reply(pin);
+                    }
+                }
+            }
+            _ => return true,
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// The device row under (x, y), if the Shelf tab is open and the rail has one there.
+    fn device_at(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.expanded || self.tab != Tab::Shelf {
+            return None;
+        }
+        let g = layout::nearby_geo(self.geo.content);
+        g.rows.iter().position(|r| r.contains(x, y)).filter(|i| *i < self.nearby.len())
+    }
+
+    /// Files dropped on a device row: send them right away. A folder is expanded to its files.
+    fn nearby_send_paths(&mut self, paths: Vec<String>, device: usize) {
+        let Some(dev) = self.nearby.get(device).cloned() else { return };
+        if paths.is_empty() {
+            nearby::failed(self.win.hwnd, self.nearby_transfer.clone(), "Nearby", &dev.alias, "Nothing to send");
+            return;
+        }
+        nearby::send(self.win.hwnd, self.nearby_transfer.clone(), dev, paths);
+        self.dirty = true;
+    }
+
+    /// A shelf tile dropped on a device row (a folder tile sends everything inside it).
+    fn nearby_send_tile(&mut self, tile: usize, device: usize) {
+        let Some(it) = self.shelf.get(tile).cloned() else { return };
+        let Some(dev) = self.nearby.get(device).cloned() else { return };
+        if !Path::new(&it.path).exists() {
+            self.shelf_remove(tile);
+            return;
+        }
+        nearby::send(self.win.hwnd, self.nearby_transfer.clone(), dev, vec![it.path]);
+        self.dirty = true;
     }
 
     // ---------------------------------------------------------- clip search
     fn on_search_char(&mut self, c: char) {
+        if self.edit_setting.is_some() {
+            self.on_edit_char(c);
+            return;
+        }
+        if self.pin_prompt() {
+            if c.is_ascii_digit() && self.pin_input.len() < 12 {
+                self.pin_input.push(c);
+                self.dirty = true;
+            }
+            return;
+        }
         if self.tab == Tab::Tasks {
             self.on_task_char(c);
             return;
@@ -1690,6 +2184,13 @@ impl App {
     }
 
     fn on_search_key(&mut self, vk: usize) {
+        if self.edit_setting.is_some() {
+            self.on_edit_key(vk);
+            return;
+        }
+        if self.nearby_pin_key(vk) {
+            return;
+        }
         if self.tab == Tab::Tasks {
             self.on_task_key(vk);
             return;
@@ -1804,6 +2305,14 @@ impl App {
         match (btn, hit) {
             (Btn::Left, Hit::Tab(i)) => self.set_tab(Tab::from_index(i)),
             (Btn::Left, Hit::Pin) => self.toggle_pin(),
+            (Btn::Left, Hit::AgendaMonth) => self.agenda_toggle_month(),
+            (Btn::Left, Hit::AgendaPrev) => self.agenda_shift_month(-1),
+            (Btn::Left, Hit::AgendaNext) => self.agenda_shift_month(1),
+            (Btn::Left, Hit::AgendaDay(i)) => self.agenda_pick_day(i),
+            (Btn::Left, Hit::AgendaOpenDay) => self.agenda_open_day(),
+            (Btn::Left, Hit::AskAccept) => self.answer_incoming(true),
+            (Btn::Left, Hit::AskDecline) => self.answer_incoming(false),
+            (Btn::Left, Hit::AgendaConnect) => self.connect_google(now),
             (Btn::Left, Hit::Tile(i)) => self.tile_press = Some((i, (x, y))),
             (Btn::Left, Hit::TileX(i)) | (Btn::Middle, Hit::Tile(i)) => self.shelf_remove(i),
             (Btn::Left, Hit::Clear) => {
@@ -2052,6 +2561,12 @@ impl App {
         let Some(&id) = page.rows.as_slice().get(row) else {
             return;
         };
+        // A click on a text row opens its field instead of applying a value.
+        if settings::row(id).ctl == settings::Ctl::Text {
+            self.begin_text_edit(id);
+            return;
+        }
+        self.edit_setting = None;
         let old = self.cfg.clone();
         match settings::apply(&mut self.cfg, self.autostart, id, sub) {
             Action::Nothing => {}
@@ -2080,6 +2595,61 @@ impl App {
             Action::Reload => self.reload_config(),
         }
         self.dirty = true;
+    }
+
+    /// Start editing a Settings text row in place (keyboard focus moves to the island).
+    fn begin_text_edit(&mut self, id: settings::Id) {
+        self.edit_setting = Some(id);
+        self.edit_text = settings::text_value(id, &self.cfg);
+        self.search_active = false;
+        self.task_active = false;
+        self.win.focus_for_typing();
+        self.dirty = true;
+    }
+
+    /// Store what was typed and let the LocalSend worker use it right away.
+    fn commit_text_edit(&mut self) {
+        let Some(id) = self.edit_setting.take() else { return };
+        let value = settings::text_store(id, &self.edit_text);
+        match id {
+            settings::Id::NearbyPin => {
+                self.cfg.nearby_pin = value;
+                self.nearby_pin = self.cfg.nearby_pin.clone();
+                self.nearby_shared.lock().unwrap_or_else(|e| e.into_inner()).pin = self.cfg.nearby_pin.clone();
+            }
+            settings::Id::NearbyFolder => {
+                self.cfg.nearby_folder = value;
+                self.nearby_shared.lock().unwrap_or_else(|e| e.into_inner()).folder = self.cfg.nearby_folder.clone();
+            }
+            _ => return,
+        }
+        config::save(&self.cfg);
+        self.saved_at = Some(Instant::now());
+        self.dirty = true;
+    }
+
+    fn on_edit_char(&mut self, c: char) {
+        let Some(id) = self.edit_setting else { return };
+        if settings::text_accepts(id, c) && self.edit_text.chars().count() < settings::text_max(id) {
+            self.edit_text.push(c);
+            self.dirty = true;
+        }
+    }
+
+    fn on_edit_key(&mut self, vk: usize) {
+        match vk {
+            VK_BACK => {
+                self.edit_text.pop();
+                self.dirty = true;
+            }
+            VK_ESCAPE => {
+                self.edit_setting = None;
+                self.edit_text.clear();
+                self.dirty = true;
+            }
+            VK_RETURN => self.commit_text_edit(),
+            _ => {}
+        }
     }
 
     /// Audible feedback for a changed setting: settings that are about sound let you hear the
@@ -2905,6 +3475,7 @@ impl App {
     fn render(&mut self, now: Instant) {
         if self.expanded && self.tab == Tab::Agenda {
             self.agenda_rows_now();
+            self.agenda_view_now();
         }
         let press = self.press_s.pos;
         let w = (self.sw.pos * (1.0 - 0.012 * press)).max(40.0);
@@ -2936,6 +3507,8 @@ impl App {
             scroll: self.scroll_s.pos,
             sscroll: self.sscroll_s.pos,
             scat: self.settings_cat,
+            edit_row: self.edit_setting,
+            edit_text: &self.edit_text,
             autostart: self.autostart,
             saved: self.saved_at.map_or(0.0, |t0| {
                 let e = now.saturating_duration_since(t0).as_secs_f32();
@@ -2959,18 +3532,28 @@ impl App {
             shelf_scroll: self.shelf_s.pos,
             unix_now: unix_now(),
             drag_over: self.drag_over,
+            nearby: &self.nearby,
+            nearby_xfer: self.nearby_view.as_ref(),
+            nearby_in: self.nearby_in.as_ref(),
+            nearby_ask: self.nearby_ask.as_ref(),
+            nearby_pin: &self.nearby_pin,
+            pin_input: &self.pin_input,
+            drag_device: self.drag_device,
             tasks: &self.tasks,
             task_input: &self.task_input,
             task_active: self.task_active,
             utc_offset: if self.expanded && self.tab == Tab::Tasks { win::local_utc_offset() } else { 0 },
             agenda_rows: &self.agenda_rows,
-            agenda_state: if agenda::source_of(&self.cfg.agenda_source) == agenda::Source::None {
-                ui::AgendaState::NoSource
-            } else if self.agenda_ok.is_none() {
-                if self.agenda_failed { ui::AgendaState::Failed } else { ui::AgendaState::Loading }
-            } else {
-                ui::AgendaState::Ready
-            },
+            agenda_state: self.agenda_state(),
+            agenda_view: self.agenda_view,
+            agenda_cells: &self.agenda_cells,
+            agenda_sel: self.agenda_sel,
+            agenda_month_title: &self.agenda_month_title,
+            agenda_day_title: &self.agenda_day_title,
+            agenda_day_rows: &self.agenda_day_rows,
+            agenda_day_more: self.agenda_day_more,
+            agenda_creds: !self.cfg.google_client_id.is_empty() && !self.cfg.google_client_secret.is_empty(),
+            agenda_can_connect: self.agenda_can_connect(),
             weather: self.weather.as_ref(),
             weather_configured: self.cfg.weather_lat.is_some() && self.cfg.weather_lon.is_some(),
             setup: self.setup.as_ref().map(|s| ui::SetupScene { state: s, hover: self.setup_hover }),

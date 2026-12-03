@@ -199,6 +199,89 @@ pub fn settings_ctl_right(content: Rect) -> f32 {
     content.right() - 8.0
 }
 
+/// Width of the month planner's day panel on the right of the grid.
+pub const AGENDA_PANEL_W: f32 = 126.0;
+
+/// Places of the Agenda tab's month planner: the grid on the left (seven Monday-first columns,
+/// as many rows as the month needs) and the selected day's panel on the right.
+#[derive(Clone, Copy, Debug)]
+pub struct AgendaGeo {
+    pub prev: Rect,
+    pub next: Rect,
+    pub cells: [Rect; 42],
+    /// The rounded card on the right; clicking it opens the full day list.
+    pub panel: Rect,
+}
+
+pub fn agenda_geo(content: Rect, weeks: usize) -> AgendaGeo {
+    let panel = Rect::new(content.right() - AGENDA_PANEL_W, content.y, AGENDA_PANEL_W, content.h);
+    let grid_w = (content.w - AGENDA_PANEL_W - 12.0).max(7.0 * 14.0);
+    let top = content.y + 30.0;
+    let rows = weeks.clamp(4, 6) as f32;
+    let h = ((content.bottom() - top) / rows).max(8.0);
+    let w = grid_w / 7.0;
+    let mut cells = [Rect::new(0.0, 0.0, 0.0, 0.0); 42];
+    for (i, cell) in cells.iter_mut().enumerate() {
+        let (row, col) = (i / 7, i % 7);
+        *cell = Rect::new(content.x + col as f32 * w, top + row as f32 * h, w, h);
+    }
+    AgendaGeo {
+        prev: Rect::new(content.x + grid_w - 42.0, content.y, 18.0, 16.0),
+        next: Rect::new(content.x + grid_w - 20.0, content.y, 18.0, 16.0),
+        cells,
+        panel,
+    }
+}
+
+/// Width of the Shelf tab's Nearby rail (discovered LocalSend devices).
+pub const NEARBY_W: f32 = 150.0;
+
+/// The Shelf tab split into its file column and the Nearby rail on the right.
+pub fn shelf_split(content: Rect) -> (Rect, Rect) {
+    let rail = Rect::new(content.right() - NEARBY_W, content.y, NEARBY_W, content.h);
+    let left = Rect::new(content.x, content.y, (content.w - NEARBY_W - 10.0).max(120.0), content.h);
+    (left, rail)
+}
+
+/// Places inside the Nearby rail: the header row and two device rows (the transfer sits below).
+#[derive(Clone, Copy, Debug)]
+pub struct NearbyGeo {
+    pub area: Rect,
+    pub rows: [Rect; 2],
+}
+
+pub fn nearby_geo(content: Rect) -> NearbyGeo {
+    let (_, area) = shelf_split(content);
+    let row = |i: usize| Rect::new(area.x, area.y + 16.0 + i as f32 * 34.0, area.w, 30.0);
+    NearbyGeo { area, rows: [row(0), row(1)] }
+}
+
+/// The incoming-transfer card on the Shelf tab: the sender, its file count / size, and the two
+/// answers. It covers the tile strip while a transfer is waiting.
+#[derive(Clone, Copy, Debug)]
+pub struct AskGeo {
+    pub card: Rect,
+    pub accept: Rect,
+    pub decline: Rect,
+}
+
+pub fn ask_geo(content: Rect) -> AskGeo {
+    let (left, _) = shelf_split(content);
+    let card = Rect::new(left.x, left.y, left.w, left.h - 6.0);
+    let (bw, bh) = (86.0, 22.0);
+    let by = card.bottom() - bh - 6.0;
+    AskGeo {
+        card,
+        accept: Rect::new(card.x + 8.0, by, bw, bh),
+        decline: Rect::new(card.right() - bw - 8.0, by, bw, bh),
+    }
+}
+
+/// The "Connect Google" button shown while the Agenda has no usable calendar.
+pub fn agenda_connect_rect(content: Rect) -> Rect {
+    Rect::new(content.x + 18.0, content.y + 62.0, 138.0, 26.0)
+}
+
 pub fn geo(style: Style) -> Geo {
     let p = pill_rect(style, EXPANDED.0, EXPANDED.1);
     // The strip is centred in the pill; the header slot (Clear / Back / timer mode) sits in the
@@ -283,6 +366,20 @@ pub enum Hit {
     Tile(usize),
     /// The remove button of shelf tile `i`.
     TileX(usize),
+    /// Agenda header: opens / closes the month planner.
+    AgendaMonth,
+    /// Agenda month planner: previous / next month.
+    AgendaPrev,
+    AgendaNext,
+    /// Agenda month planner day cell (index into the 42-cell grid).
+    AgendaDay(usize),
+    /// The month planner's day panel: opens that day's full list.
+    AgendaOpenDay,
+    /// Accept / decline an incoming Nearby transfer.
+    AskAccept,
+    AskDecline,
+    /// "Connect Google" in the Agenda tab.
+    AgendaConnect,
     Preset(usize),
     TimerMinus,
     TimerToggle,
@@ -374,7 +471,7 @@ pub fn hit_test(g: &Geo, tab: Tab, x: f32, y: f32, scroll: f32, rows: usize, pag
                 return Hit::TimerReset;
             }
         }
-        Tab::Shelf => match shelf::tile_hit(g.content, rows, scroll, x, y) {
+        Tab::Shelf => match shelf::tile_hit(shelf_split(g.content).0, rows, scroll, x, y) {
             Some(shelf::TileHit::Item(i)) => return Hit::Tile(i),
             Some(shelf::TileHit::Remove(i)) => return Hit::TileX(i),
             None => {}
@@ -602,6 +699,49 @@ mod tests {
         assert_eq!(Tab::parse("calendar"), Some(Tab::Agenda));
         assert_eq!(Tab::parse("Tasks"), Some(Tab::Tasks));
         assert_eq!(Tab::parse("todo"), Some(Tab::Tasks));
+    }
+
+    #[test]
+    fn incoming_card_buttons_fit_the_shelf_column() {
+        let g = geo(Style::Notch);
+        let a = ask_geo(g.content);
+        assert!(a.accept.right() <= a.decline.x, "the two answers do not overlap");
+        assert!(a.accept.bottom() <= a.card.bottom() + 0.01);
+        assert!(a.card.right() < nearby_geo(g.content).area.x, "the rail stays visible");
+        assert!(a.card.x >= g.content.x && a.card.bottom() <= g.content.bottom());
+    }
+
+    #[test]
+    fn shelf_split_leaves_room_for_tiles_and_the_rail() {
+        let g = geo(Style::Notch);
+        let (left, rail) = shelf_split(g.content);
+        assert!(left.right() < rail.x, "a gap between the tiles and the rail");
+        assert!(rail.right() <= g.content.right() + 0.01);
+        assert!(left.w >= 3.0 * shelf::TILE_W + 2.0 * shelf::TILE_GAP, "three tiles fit");
+        let n = nearby_geo(g.content);
+        assert!(n.rows[1].bottom() <= n.area.bottom());
+        assert!(n.rows.iter().all(|r| r.x >= rail.x && r.right() <= rail.right() + 0.01));
+    }
+
+    #[test]
+    fn agenda_month_grid_fits_the_content() {
+        for style in [Style::Notch, Style::Island] {
+            let g = geo(style);
+            for weeks in 4..=6 {
+                let m = agenda_geo(g.content, weeks);
+                assert_eq!(m.cells.len(), 42);
+                assert!(m.cells[0].x >= g.content.x);
+                for cell in m.cells.iter().take(weeks * 7) {
+                    assert!(cell.right() <= m.panel.x - 8.0, "a gap before the day panel");
+                    assert!(cell.bottom() <= g.content.bottom() + 0.01);
+                }
+                assert!(m.panel.right() <= g.content.right() + 0.01);
+                assert!(m.panel.y >= g.content.y && m.panel.bottom() <= g.content.bottom() + 0.01);
+                assert!(m.prev.right() <= m.next.x && m.next.right() <= m.panel.x);
+            }
+            let b = agenda_connect_rect(g.content);
+            assert!(b.x >= g.content.x && b.right() <= g.content.right() && b.bottom() <= g.content.bottom());
+        }
     }
 
     fn home() -> settings::Page {

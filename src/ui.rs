@@ -3,16 +3,20 @@
 //! All coordinates are logical pixels; positions of controls come from `layout::Geo`, the same
 //! source the hit-testing uses, so drawing and clicking can never disagree.
 
+use crate::agenda::{self, MonthDay};
 use crate::config::{gb, Config};
 use crate::fps::{FrameStats, State as FpsState};
 use crate::gfx::{self, pixmap_from_rgba, rgba, Canvas, Weight};
 use crate::history::{History, Kind};
 use crate::launcher::{self, Action, Launcher, Line, Query, Section};
 use crate::layout::{
-    game_bar_rect_w, margin_top, settings_ctl_right, Geo, Hit, Rect, Style, Tab, CLIP_LIST_OFFSET, CLIP_VISIBLE_ROWS, ROW_H,
+    agenda_connect_rect, agenda_geo, ask_geo, game_bar_rect_w, margin_top, nearby_geo, settings_ctl_right, shelf_split, Geo, Hit, Rect,
+    Style, Tab,
+    CLIP_LIST_OFFSET, CLIP_VISIBLE_ROWS, ROW_H,
     TAB_COUNT, TASK_X_W, TIMER_PRESETS, VISIBLE_ROWS, WIN_W,
 };
 use crate::media::MediaView;
+use crate::nearby;
 use crate::settings::{self, Ctl};
 use crate::setup::{self, Setup, Step};
 use crate::shelf::{self, Shelf};
@@ -73,6 +77,15 @@ pub enum AgendaState {
     Loading,
     Failed,
     Ready,
+}
+
+/// What the Agenda tab shows: the two-week list, the month planner or one day of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgendaView {
+    #[default]
+    List,
+    Month,
+    Day,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -152,6 +165,9 @@ pub struct Scene<'a> {
     pub sscroll: f32,
     /// Which category the Settings tab shows (`None` = the home page with the category cards).
     pub scat: Option<settings::Cat>,
+    /// The text row being edited, and the digits / path typed so far.
+    pub edit_row: Option<settings::Id>,
+    pub edit_text: &'a str,
     pub autostart: bool,
     /// 1 -> 0 fade of the "Saved" note after a settings change.
     pub saved: f32,
@@ -182,6 +198,18 @@ pub struct Scene<'a> {
     pub shelf_scroll: f32,
     pub unix_now: u64,
     pub drag_over: bool,
+    /// The Shelf tab's Nearby rail: discovered LocalSend devices, the current transfer and the
+    /// device row under a file drag (for the drop highlight).
+    pub nearby: &'a [nearby::Device],
+    pub nearby_xfer: Option<&'a nearby::Transfer>,
+    /// A transfer arriving right now, and the PIN this app wants before accepting one.
+    pub nearby_in: Option<&'a nearby::Incoming>,
+    /// A transfer waiting for Accept / Decline.
+    pub nearby_ask: Option<&'a nearby::Ask>,
+    pub nearby_pin: &'a str,
+    /// Digits typed into the rail's PIN field.
+    pub pin_input: &'a str,
+    pub drag_device: Option<usize>,
     /// The Tasks tab: the list, the text typed into its add field, whether that field has the
     /// keyboard, and the local UTC offset in seconds (for the due-time chips).
     pub tasks: &'a Tasks,
@@ -192,6 +220,19 @@ pub struct Scene<'a> {
     /// whether a location is configured at all.
     pub agenda_rows: &'a [AgendaRow],
     pub agenda_state: AgendaState,
+    pub agenda_view: AgendaView,
+    /// The 42 cells of the month planner (empty until the first frame has computed them).
+    pub agenda_cells: &'a [MonthDay],
+    /// The day the month planner's panel shows.
+    pub agenda_sel: i64,
+    pub agenda_month_title: &'a str,
+    pub agenda_day_title: &'a str,
+    pub agenda_day_rows: &'a [AgendaRow],
+    pub agenda_day_more: usize,
+    /// The OAuth client is saved, so "Connect Google" can sign in straight away.
+    pub agenda_creds: bool,
+    /// No calendar at all, or a Google sign-in that failed: show the connect button.
+    pub agenda_can_connect: bool,
     pub weather: Option<&'a Weather>,
     pub weather_configured: bool,
     /// The launcher panel while it is open or closing; `None` = the island as usual.
@@ -1092,6 +1133,18 @@ fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
         let al = if sc.hover == Hit::Clear { 0.9 } else { 0.5 };
         cv.text("Clear", g.clear.x + 2.0, g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, al * shelf_vis * a);
     }
+    // Agenda: "Month" opens the planner in the header's left slot; "List" / "Month" goes back.
+    let agenda_vis = 1.0 - (sc.tab_pos - 5.0).abs().min(1.0);
+    if agenda_vis > 0.01 && sc.agenda_state != AgendaState::NoSource {
+        let hov = sc.hover == Hit::AgendaMonth;
+        cv.fill_rrect(g.clear, 12.0, white((if hov { 0.20 } else { 0.10 }) * agenda_vis * a));
+        let label = match sc.agenda_view {
+            AgendaView::List => "Month",
+            AgendaView::Month => "\u{2039} List",
+            AgendaView::Day => "\u{2039} Month",
+        };
+        cv.text_centered(label, g.clear.cx(), g.clear.y + 16.0, 11.0, Weight::Semibold, WHITE, 0.85 * agenda_vis * a);
+    }
     // Settings: "Back" inside a category (it flashes in the accent colour after a change, which
     // replaces the old "Saved" note), the "Saved" note on the home page.
     let set_vis = 1.0 - (sc.tab_pos - 7.0).abs().min(1.0);
@@ -1134,6 +1187,17 @@ fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
 // ------------------------------------------------------------------- agenda
 fn page_agenda(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
     let c = sc.geo.content;
+    match sc.agenda_view {
+        AgendaView::Month => {
+            page_month(cv, sc, ox, a);
+            return;
+        }
+        AgendaView::Day => {
+            page_day(cv, sc, ox, a);
+            return;
+        }
+        AgendaView::List => {}
+    }
     let card = Rect::new(c.right() - 142.0 + ox, c.y, 142.0, c.h);
     let x0 = c.x + ox;
     let list_w = card.x - x0 - 12.0;
@@ -1144,8 +1208,26 @@ fn page_agenda(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
         cv.text_centered(&shown, cx, c.y + 64.0, 11.0, Weight::Regular, WHITE, 0.4 * a);
     };
     match sc.agenda_state {
-        AgendaState::NoSource => msg(cv, "No calendar yet", "Tray menu > Run setup"),
+        AgendaState::NoSource => {
+            let cx = x0 + list_w * 0.5;
+            let hint = if sc.agenda_creds { "One click, right here" } else { "Google needs a one-time OAuth client" };
+            cv.text_centered("No calendar yet", cx, c.y + 32.0, 13.0, Weight::Semibold, WHITE, 0.75 * a);
+            let shown = cv.fit(hint, 10.5, Weight::Regular, list_w);
+            cv.text_centered(&shown, cx, c.y + 50.0, 10.5, Weight::Regular, WHITE, 0.42 * a);
+            if sc.agenda_can_connect {
+                let label = if sc.agenda_creds { "Connect Google" } else { "Set up Google" };
+                let r = agenda_connect_rect(c);
+                draw_connect(cv, sc, Rect::new(r.x + ox, r.y, r.w, r.h), label, a);
+            }
+        }
         AgendaState::Loading => msg(cv, "Loading\u{2026}", ""),
+        AgendaState::Failed if sc.agenda_can_connect => {
+            let cx = x0 + list_w * 0.5;
+            cv.text_centered("Couldn't read the calendar", cx, c.y + 32.0, 13.0, Weight::Semibold, WHITE, 0.75 * a);
+            cv.text_centered("The Google sign-in may have expired", cx, c.y + 50.0, 10.5, Weight::Regular, WHITE, 0.42 * a);
+            let r = agenda_connect_rect(c);
+            draw_connect(cv, sc, Rect::new(r.x + ox, r.y, r.w, r.h), "Reconnect Google", a);
+        }
         AgendaState::Failed => msg(cv, "Couldn't read the calendar", "Check the address in agenda_source (config.ini)"),
         AgendaState::Ready if sc.agenda_rows.is_empty() => msg(cv, "Nothing coming up", "The next two weeks are clear"),
         AgendaState::Ready => {
@@ -1192,6 +1274,105 @@ fn page_agenda(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
             let shown = cv.fit(l2, 10.0, Weight::Regular, card.w - 16.0);
             cv.text_centered(&shown, card.cx(), card.cy() + 15.0, 10.0, Weight::Regular, WHITE, 0.35 * a);
         }
+    }
+}
+
+fn draw_connect(cv: &mut Canvas, sc: &Scene, r: Rect, label: &str, a: f32) {
+    let hov = sc.hover == Hit::AgendaConnect;
+    cv.fill_rrect(r, 13.0, rgba(sc.accent, (if hov { 0.32 } else { 0.18 }) * a));
+    cv.text_centered(label, r.cx(), r.cy() + 4.0, 11.5, Weight::Semibold, sc.accent, 0.95 * a);
+}
+
+/// The month planner: the grid on the left, the selected day's events on the right.
+/// Clicking a day fills the panel; clicking the panel opens that day's full list.
+fn page_month(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
+    let c = sc.geo.content;
+    let g = agenda_geo(c, agenda::weeks(sc.agenda_cells));
+    let x0 = c.x + ox;
+    cv.text(sc.agenda_month_title, x0 + 2.0, c.y + 12.0, 12.5, Weight::Semibold, WHITE, 0.92 * a);
+    for (r, label, hov) in [
+        (g.prev, "\u{2039}", sc.hover == Hit::AgendaPrev),
+        (g.next, "\u{203a}", sc.hover == Hit::AgendaNext),
+    ] {
+        let r = Rect::new(r.x + ox, r.y, r.w, r.h);
+        cv.fill_rrect(r, 8.0, white((if hov { 0.18 } else { 0.07 }) * a));
+        cv.text_centered(label, r.cx(), r.cy() + 4.0, 12.0, Weight::Semibold, WHITE, 0.75 * a);
+    }
+    for (i, day) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
+        let cell = g.cells[i];
+        cv.text_centered(day, cell.cx() + ox, c.y + 24.0, 8.0, Weight::Semibold, WHITE, 0.32 * a);
+    }
+    for (i, cell) in g.cells.iter().enumerate() {
+        let Some(d) = sc.agenda_cells.get(i) else { continue };
+        if d.day == 0 {
+            continue;
+        }
+        let r = Rect::new(cell.x + ox, cell.y, cell.w, cell.h);
+        let hov = matches!(sc.hover, Hit::AgendaDay(j) if j == i);
+        let picked = d.day as i64 == sc.agenda_sel;
+        if hov || picked || d.today {
+            let fill = if hov { 0.26 } else if d.today { 0.18 } else { 0.10 };
+            cv.fill_rrect(r.inflate(-1.5), 6.0, rgba(sc.accent, fill * a));
+        }
+        let n = d.day.to_string();
+        let (col, alpha) = if d.today || picked {
+            (sc.accent, 0.95)
+        } else if d.events > 0 {
+            (WHITE, 0.95)
+        } else {
+            (WHITE, 0.62)
+        };
+        cv.text_centered(&n, r.cx(), r.cy() + 3.5, 10.0, Weight::Semibold, col, alpha * a);
+        if d.events > 0 {
+            cv.fill_circle(r.right() - 5.0, r.cy(), 1.5, rgba(sc.accent, 0.9 * a));
+        }
+    }
+
+    // The selected day, as a small card: date, the first events and how many more there are.
+    let p = Rect::new(g.panel.x + ox, g.panel.y, g.panel.w, g.panel.h);
+    let hov = sc.hover == Hit::AgendaOpenDay;
+    cv.fill_rrect(p, 12.0, white((if hov { 0.10 } else { 0.06 }) * a));
+    let title = cv.fit(sc.agenda_day_title, 9.5, Weight::Semibold, p.w - 20.0);
+    cv.text(&title, p.x + 10.0, p.y + 16.0, 9.5, Weight::Semibold, sc.accent, 0.9 * a);
+    if sc.agenda_day_rows.is_empty() {
+        cv.text("No events", p.x + 10.0, p.y + 36.0, 9.5, Weight::Regular, WHITE, 0.35 * a);
+    }
+    for (i, row) in sc.agenda_day_rows.iter().take(3).enumerate() {
+        let base = p.y + 36.0 + i as f32 * 17.0;
+        let time = cv.fit(&row.time, 8.5, Weight::Regular, 32.0);
+        let (col, al) = if row.running { (sc.accent, 0.95) } else { (WHITE, 0.45) };
+        cv.text(&time, p.x + 10.0, base, 8.5, Weight::Regular, col, al * a);
+        let title = cv.fit(&row.title, 9.5, Weight::Regular, p.w - 52.0);
+        cv.text(&title, p.x + 44.0, base, 9.5, Weight::Regular, WHITE, 0.9 * a);
+    }
+    let extra = sc.agenda_day_rows.len().saturating_sub(3) + sc.agenda_day_more;
+    if extra > 0 {
+        cv.text(&format!("+{extra} more"), p.x + 10.0, p.y + 76.0, 8.0, Weight::Regular, WHITE, 0.4 * a);
+    }
+    cv.text("Open day \u{203a}", p.x + 10.0, p.bottom() - 8.0, 8.0, Weight::Regular, WHITE, 0.3 * a);
+}
+
+/// One day of the planner: its date, the first events and how many more there are.
+fn page_day(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
+    let c = sc.geo.content;
+    let x0 = c.x + ox;
+    cv.text(sc.agenda_day_title, x0 + 2.0, c.y + 12.0, 12.5, Weight::Semibold, WHITE, 0.9 * a);
+    if sc.agenda_day_more > 0 {
+        let s = format!("+{} more", sc.agenda_day_more);
+        let w = cv.text_width(&s, 10.0, Weight::Regular);
+        cv.text(&s, c.right() - w + ox, c.y + 12.0, 10.0, Weight::Regular, WHITE, 0.45 * a);
+    }
+    if sc.agenda_day_rows.is_empty() {
+        cv.text_centered("Nothing on this day", c.cx() + ox, c.y + 58.0, 12.0, Weight::Semibold, WHITE, 0.55 * a);
+        return;
+    }
+    for (i, row) in sc.agenda_day_rows.iter().enumerate().take(4) {
+        let base = c.y + 32.0 + i as f32 * 19.0;
+        let time = cv.fit(&row.time, 10.5, Weight::Regular, 46.0);
+        let (col, al) = if row.running { (sc.accent, 0.95) } else { (WHITE, 0.5) };
+        cv.text(&time, x0 + 2.0, base, 10.5, Weight::Regular, col, al * a);
+        let title = cv.fit(&row.title, 12.0, Weight::Regular, c.w - 58.0);
+        cv.text(&title, x0 + 54.0, base, 12.0, Weight::Regular, WHITE, 0.9 * a);
     }
 }
 
@@ -1626,10 +1807,126 @@ fn draw_tray_icon(cv: &mut Canvas, cx: f32, cy: f32, scale: f32, accent: (u8, u8
     }
 }
 
+/// The right-hand Nearby rail of the Shelf tab: device rows and the transfer slot below them.
+fn draw_nearby(cv: &mut Canvas, sc: &Scene, content: Rect, ox: f32, a: f32) {
+    let g = nearby_geo(content);
+    let x = g.area.x + ox;
+    cv.fill_rrect(Rect::new(x - 5.0, content.y, 1.0, content.h - 4.0), 0.5, white(0.07 * a));
+    cv.text("NEARBY", x + 2.0, content.y + 9.0, 8.0, Weight::Semibold, WHITE, 0.35 * a);
+    let count = sc.nearby.len();
+    if count > 0 {
+        let s = count.to_string();
+        let w = cv.text_width(&s, 8.5, Weight::Semibold);
+        cv.text(&s, g.area.right() + ox - 2.0 - w, content.y + 9.0, 8.5, Weight::Semibold, WHITE, 0.3 * a);
+    }
+    if count == 0 {
+        cv.text("Looking for devices\u{2026}", x + 2.0, content.y + 30.0, 9.5, Weight::Regular, WHITE, 0.4 * a);
+        cv.text("LocalSend on this Wi-Fi", x + 2.0, content.y + 43.0, 8.5, Weight::Regular, WHITE, 0.25 * a);
+    }
+    for (i, d) in sc.nearby.iter().take(g.rows.len()).enumerate() {
+        let r = Rect::new(g.rows[i].x + ox, g.rows[i].y, g.rows[i].w, g.rows[i].h);
+        let hov = sc.drag_device == Some(i);
+        cv.fill_rrect(r, 9.0, if hov { rgba(sc.accent, 0.20 * a) } else { white(0.05 * a) });
+        if hov {
+            cv.fill_rrect(Rect::new(r.x, r.y + 5.0, 2.0, r.h - 10.0), 1.0, rgba(sc.accent, 0.9 * a));
+        }
+        let ix = r.x + 18.0;
+        cv.fill_circle(ix, r.cy(), 8.0, rgba(sc.accent, 0.22 * a));
+        let initial = d.alias.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+        cv.text_centered(&initial, ix, r.cy() + 3.0, 8.5, Weight::Semibold, sc.accent, 0.95 * a);
+        let name = cv.fit(&d.alias, 9.5, Weight::Semibold, r.w - 32.0);
+        cv.text(&name, r.x + 28.0, r.y + 12.5, 9.5, Weight::Semibold, WHITE, 0.9 * a);
+        // "encrypted" here means the transfer will use HTTPS, not that the device is unusable.
+        let meta = cv.fit(&d.meta(), 8.0, Weight::Regular, r.w - 32.0);
+        cv.text(&meta, r.x + 28.0, r.y + 23.0, 8.0, Weight::Regular, WHITE, 0.35 * a);
+    }
+    let ty = content.y + 84.0;
+    if let Some(t) = sc.nearby_xfer {
+        if t.pin.is_some() {
+            // The receiver wants a PIN: type digits in the notch, Enter sends them.
+            cv.text("PIN needed", x + 2.0, ty + 7.0, 8.0, Weight::Semibold, sc.accent, 0.95 * a);
+            let shown = if sc.pin_input.is_empty() {
+                "\u{2022}\u{2022}\u{2022}\u{2022}".to_string()
+            } else {
+                sc.pin_input.to_string()
+            };
+            cv.text(&shown, x + 2.0, ty + 19.0, 11.5, Weight::Semibold, WHITE, 0.95 * a);
+            let hint = cv.fit("Type digits \u{b7} Enter", 7.0, Weight::Regular, g.area.w - 4.0);
+            cv.text(&hint, x + 2.0, ty + 26.0, 7.0, Weight::Regular, WHITE, 0.35 * a);
+        } else {
+            let name = cv.fit(&t.name, 8.5, Weight::Semibold, g.area.w - 4.0);
+            cv.text(&name, x + 2.0, ty + 8.0, 8.5, Weight::Semibold, WHITE, 0.8 * a);
+            let (text, col) = match &t.state {
+                nearby::State::Sending => (format!("Sending to {} \u{b7} {}%", t.to, t.percent()), sc.accent),
+                nearby::State::Sent => (format!("Sent to {}", t.to), (48, 209, 88)),
+                nearby::State::Declined => (format!("Declined by {}", t.to), WHITE),
+                nearby::State::Failed(m) => (m.clone(), (255, 69, 58)),
+            };
+            let shown = cv.fit(&text, 8.0, Weight::Regular, g.area.w - 4.0);
+            cv.text(&shown, x + 2.0, ty + 19.0, 8.0, Weight::Regular, col, 0.8 * a);
+            if matches!(t.state, nearby::State::Sending) && t.total > 0 {
+                let bar = Rect::new(x + 2.0, ty + 24.0, g.area.w - 4.0, 2.0);
+                cv.fill_rrect(bar, 1.0, white(0.10 * a));
+                let fw = bar.w * (t.percent() as f32 / 100.0);
+                cv.fill_rrect(Rect::new(bar.x, bar.y, fw, 2.0), 1.0, rgba(sc.accent, 0.9 * a));
+            }
+        }
+    } else if let Some(rx) = sc.nearby_in {
+        // A transfer is being written right now.
+        let name = cv.fit(&format!("From {}", rx.from), 8.5, Weight::Semibold, g.area.w - 4.0);
+        cv.text(&name, x + 2.0, ty + 8.0, 8.5, Weight::Semibold, sc.accent, 0.9 * a);
+        let line = cv.fit(&format!("{} \u{b7} {}%", rx.name, rx.percent()), 7.5, Weight::Regular, g.area.w - 4.0);
+        cv.text(&line, x + 2.0, ty + 19.0, 7.5, Weight::Regular, WHITE, 0.5 * a);
+        let bar = Rect::new(x + 2.0, ty + 24.0, g.area.w - 4.0, 2.0);
+        cv.fill_rrect(bar, 1.0, white(0.10 * a));
+        let fw = bar.w * (rx.percent() as f32 / 100.0);
+        cv.fill_rrect(Rect::new(bar.x, bar.y, fw, 2.0), 1.0, rgba(sc.accent, 0.9 * a));
+    } else if !sc.nearby_pin.is_empty() {
+        cv.text("Ready to receive", x + 2.0, ty + 8.0, 8.0, Weight::Regular, WHITE, 0.45 * a);
+        let pin = cv.fit(&format!("PIN {}", sc.nearby_pin), 9.0, Weight::Semibold, g.area.w - 4.0);
+        cv.text(&pin, x + 2.0, ty + 21.0, 9.0, Weight::Semibold, sc.accent, 0.9 * a);
+    } else if count > 0 {
+        let shown = cv.fit("Drop on a device to send", 8.0, Weight::Regular, g.area.w - 4.0);
+        cv.text(&shown, x + 2.0, ty + 12.0, 8.0, Weight::Regular, WHITE, 0.3 * a);
+    }
+}
+
+/// A transfer is waiting: sender, size, and Accept / Decline over the tile strip.
+fn draw_ask(cv: &mut Canvas, sc: &Scene, ask: &nearby::Ask, ox: f32, a: f32) {
+    let g = ask_geo(sc.geo.content);
+    let card = Rect::new(g.card.x + ox, g.card.y, g.card.w, g.card.h);
+    cv.fill_rrect(card, 16.0, rgba(sc.accent, 0.10 * a));
+    dashed_frame(cv, card, sc.accent, 0.55 * a);
+    cv.text("INCOMING", card.x + 14.0, card.y + 16.0, 8.0, Weight::Semibold, sc.accent, 0.85 * a);
+    let from = cv.fit(&ask.from, 13.0, Weight::Semibold, card.w - 28.0);
+    cv.text(&from, card.x + 14.0, card.y + 36.0, 13.0, Weight::Semibold, WHITE, 0.95 * a);
+    let meta = format!(
+        "{} {} \u{b7} {}",
+        ask.files,
+        if ask.files == 1 { "file" } else { "files" },
+        fmt_bytes(ask.bytes as usize)
+    );
+    cv.text(&meta, card.x + 14.0, card.y + 52.0, 10.0, Weight::Regular, WHITE, 0.55 * a);
+
+    let accept = Rect::new(g.accept.x + ox, g.accept.y, g.accept.w, g.accept.h);
+    let decline = Rect::new(g.decline.x + ox, g.decline.y, g.decline.w, g.decline.h);
+    let ha = sc.hover == Hit::AskAccept;
+    let hd = sc.hover == Hit::AskDecline;
+    cv.fill_rrect(accept, 11.0, rgba(sc.accent, (if ha { 0.38 } else { 0.22 }) * a));
+    cv.text_centered("Accept", accept.cx(), accept.cy() + 4.0, 11.0, Weight::Semibold, sc.accent, 0.95 * a);
+    cv.fill_rrect(decline, 11.0, white((if hd { 0.18 } else { 0.08 }) * a));
+    cv.text_centered("Decline", decline.cx(), decline.cy() + 4.0, 11.0, Weight::Semibold, WHITE, 0.8 * a);
+}
+
 fn page_shelf(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
-    let c = sc.geo.content;
+    let (c, _) = shelf_split(sc.geo.content);
+    draw_nearby(cv, sc, sc.geo.content, ox, a);
+    if let Some(ask) = sc.nearby_ask {
+        draw_ask(cv, sc, ask, ox, a);
+        return;
+    }
     let area = Rect::new(c.x + ox, c.y, c.w, c.h - 6.0);
-    let over = sc.drag_over;
+    let over = sc.drag_over && sc.drag_device.is_none();
 
     if sc.shelf.is_empty() {
         let tint = if over { 0.14 } else { 0.0 };
@@ -1641,7 +1938,14 @@ fn page_shelf(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
         draw_tray_icon(cv, cx, area.y + 32.0, 1.5, if over { WHITE } else { sc.accent }, (if over { 1.0 } else { 0.8 }) * a);
         let title = if over { "Release to add" } else { "Drop files here" };
         cv.text_centered(title, cx, area.y + 66.0, 14.0, Weight::Semibold, WHITE, 0.9 * a);
-        cv.text_centered("A temporary place \u{b7} drag them out again later", cx, area.y + 84.0, 11.0, Weight::Regular, WHITE, 0.45 * a);
+        let sub = if sc.drag_over && sc.drag_device.is_some() {
+            "Release on a device to send"
+        } else if !sc.nearby.is_empty() {
+            "or drop one on a device \u{2192}"
+        } else {
+            "A temporary place \u{b7} drag them out again later"
+        };
+        cv.text_centered(sub, cx, area.y + 84.0, 11.0, Weight::Regular, WHITE, 0.45 * a);
         return;
     }
 
@@ -2017,6 +2321,33 @@ fn settings_list(cv: &mut Canvas, sc: &Scene, page: &settings::Page, ox: f32, a:
                     let r = rects[k];
                     cv.fill_rrect(r, 10.0, white((if hov_sub(k) { 0.20 } else { 0.10 }) * a));
                     cv.text_centered(labels[k], r.cx(), r.y + 14.5, 11.5, Weight::Semibold, WHITE, 0.9 * a);
+                }
+            }
+            Ctl::Text => {
+                let r = rects[0];
+                let editing = sc.edit_row == Some(row.id);
+                cv.fill_rrect(
+                    r,
+                    9.0,
+                    if editing { rgba(sc.accent, 0.16 * a) } else { white((if hov_row { 0.12 } else { 0.07 }) * a) },
+                );
+                let stored = settings::text_value(row.id, sc.cfg);
+                let raw = if editing { sc.edit_text } else { stored.as_str() };
+                let empty = raw.is_empty();
+                let shown = cv.fit(if empty { settings::text_hint(row.id) } else { raw }, 10.5, Weight::Regular, r.w - 12.0);
+                cv.text(
+                    &shown,
+                    r.x + 6.0,
+                    r.y + 14.0,
+                    10.5,
+                    Weight::Regular,
+                    if editing { sc.accent } else { WHITE },
+                    (if empty { 0.38 } else { 0.9 }) * a,
+                );
+                if editing {
+                    let w = cv.text_width(&shown, 10.5, Weight::Regular);
+                    let cx = r.x + 6.0 + w + 1.5;
+                    cv.fill_rrect(Rect::new(cx.min(r.right() - 4.0), r.y + 4.0, 1.2, r.h - 8.0), 0.6, rgba(sc.accent, a));
                 }
             }
         }

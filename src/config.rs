@@ -240,6 +240,10 @@ pub struct Config {
     pub shelf_peek: bool,
     pub shelf_mode: ShelfMode,
     pub shelf_expire: ShelfExpire,
+    /// PIN a peer has to type to send files here. Empty = anyone on the local network may send.
+    pub nearby_pin: String,
+    /// Folder received files are written to. Empty = `Downloads\Notch Island`.
+    pub nearby_folder: String,
     /// Global hotkey that toggles the launcher; `None` = launcher off.
     pub launcher_hotkey: Option<Hotkey>,
     /// Currency of the second row under a currency conversion ("gbp"); empty = no second row.
@@ -305,6 +309,8 @@ impl Default for Config {
             shelf_peek: true,
             shelf_mode: ShelfMode::Links,
             shelf_expire: ShelfExpire::Day,
+            nearby_pin: String::new(),
+            nearby_folder: String::new(),
             launcher_hotkey: Some(Hotkey::DEFAULT),
             currency_also: String::new(),
             shortcuts: Vec::new(),
@@ -436,6 +442,15 @@ pub fn parse(text: &str) -> Config {
                     _ => ShelfExpire::Day,
                 }
             }
+            "nearby_pin" => {
+                let p = v.trim();
+                if p.is_empty() {
+                    c.nearby_pin.clear();
+                } else if p.len() <= 12 && p.chars().all(|ch| ch.is_ascii_digit()) {
+                    c.nearby_pin = p.to_string();
+                }
+            }
+            "nearby_folder" if v.len() <= 260 => c.nearby_folder = v.trim().trim_matches('"').to_string(),
             "launcher_hotkey" => {
                 if matches!(v.to_ascii_lowercase().as_str(), "off" | "none" | "0" | "no" | "disabled") {
                     c.launcher_hotkey = None;
@@ -495,6 +510,17 @@ pub fn sounds_dir() -> Option<PathBuf> {
 /// Folder for the shelf's private copies: `%APPDATA%\NotchIsland\shelf`.
 pub fn shelf_dir() -> Option<PathBuf> {
     Some(path()?.parent()?.join("shelf"))
+}
+
+/// Folder received LocalSend transfers are written to, one subfolder per transfer.
+/// Empty setting = `%USERPROFILE%\Downloads\Notch Island`.
+pub fn nearby_dir(setting: &str) -> Option<PathBuf> {
+    let s = setting.trim().trim_matches('"').trim();
+    if !s.is_empty() {
+        return Some(PathBuf::from(s));
+    }
+    let home = std::env::var_os("USERPROFILE")?;
+    Some(PathBuf::from(home).join("Downloads").join("Notch Island"))
 }
 
 /// The shelf's item list (paths only), so the shelf survives a restart.
@@ -723,6 +749,16 @@ shelf_mode = {shelfmode}
 # When shelf items clear themselves: never | 1h | 1d | quit
 shelf_expire = {shelfexpire}
 
+# ---- Nearby (LocalSend) -------------------------------------------------------------------
+# Files sent from a phone or another computer to this one are saved in a new folder per
+# transfer and appear on the Shelf. Empty folder = Downloads\\Notch Island.
+nearby_folder = {nearbyfolder}
+
+# PIN a sender has to type here (digits, up to 12). Empty = anyone on the local network.
+# The PIN is shown on the Shelf's Nearby rail so you can read it out. Both this and the folder are
+# also editable in the island: Settings > Data > Nearby PIN / Received files.
+nearby_pin = {nearbypin}
+
 # Size of the whole island in percent (80-200). The Settings page steps it by 5 between 80 and 150.
 ui_scale = {uiscale}
 
@@ -814,6 +850,8 @@ accent = {accent}
         netspeed = b(c.net_speed),
         shelfpeek = b(c.shelf_peek),
         shelfmode = if c.shelf_mode == ShelfMode::Copies { "copies" } else { "links" },
+        nearbypin = c.nearby_pin,
+        nearbyfolder = c.nearby_folder,
         shelfexpire = match c.shelf_expire {
             ShelfExpire::Never => "never",
             ShelfExpire::Hour => "1h",
@@ -921,6 +959,8 @@ mod tests {
             shelf_peek: false,
             shelf_mode: ShelfMode::Copies,
             shelf_expire: ShelfExpire::OnQuit,
+            nearby_pin: "1234".into(),
+            nearby_folder: "D:\\Received".into(),
             launcher_hotkey: Some(Hotkey { mods: crate::launcher::modk::WIN | crate::launcher::modk::SHIFT, vk: 0x4B }),
             currency_also: "gbp".into(),
             shortcuts: vec![

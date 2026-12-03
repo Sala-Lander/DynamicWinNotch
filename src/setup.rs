@@ -137,6 +137,11 @@ impl Setup {
         Setup { step: 0, loc: LocState::Idle, sign: SignState::Idle }
     }
 
+    /// The wizard opened straight at one step (the Agenda tab's "Connect Google").
+    pub fn at(step: Step) -> Setup {
+        Setup { step: STEPS.iter().position(|&s| s == step).unwrap_or(0), ..Setup::new() }
+    }
+
     pub fn current(&self) -> Step {
         STEPS[self.step.min(STEPS.len() - 1)]
     }
@@ -249,7 +254,7 @@ impl Setup {
                     (false, false) => "Ready: click Sign in with Google",
                     (false, true) => "Client ID saved. Now copy the client secret, then click Paste client secret",
                     (true, false) => "Client secret saved. Now copy the client ID, then click Paste client ID",
-                    (true, true) => "Copy the client ID from Google Cloud first, then click Paste client ID",
+                    (true, true) => "Enable Calendar API, then create an OAuth client (Desktop)",
                 };
                 let sign = match &self.sign {
                     SignState::Idle if c.agenda_source == "google" => "Signed in".to_string(),
@@ -258,7 +263,12 @@ impl Setup {
                     SignState::Done => "Signed in".to_string(),
                     SignState::Failed(m) => m.clone(),
                 };
-                vec![creds.to_string(), sign]
+                let mut out = vec![creds.to_string()];
+                if c.google_client_id.is_empty() && c.google_client_secret.is_empty() {
+                    out.push("console.cloud.google.com > Credentials".to_string());
+                }
+                out.push(sign);
+                out
             }
             Step::Peeks => vec![],
             Step::Done => vec!["Everything can be changed later in Settings.".to_string()],

@@ -18,8 +18,8 @@ pub const TILE_H: f32 = 84.0;
 pub const TILE_GAP: f32 = 8.0;
 /// Size of the "remove" button in a tile's top-right corner.
 pub const X_SIZE: f32 = 16.0;
-/// Tiles that fit the 416 px content area without clipping.
-pub const VISIBLE_TILES: usize = 5;
+/// Tiles that fit the shelf's left column (three, beside the Nearby rail) without clipping.
+pub const VISIBLE_TILES: usize = 3;
 /// Pointer travel (logical px) with the button held before a press becomes a drag-out.
 pub const DRAG_THRESHOLD: f32 = 5.0;
 

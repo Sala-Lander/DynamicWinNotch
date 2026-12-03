@@ -2,7 +2,7 @@
 
 A dynamic-island style overlay for the top edge of your Windows desktop.
 A matte-black pill sits at the top centre of the screen; point at it and it springs open into a
-small control surface with seven tabs.
+small control surface with eight tabs.
 
 | Tab | What it does |
 |---|---|
@@ -11,8 +11,8 @@ small control surface with seven tabs.
 | **System** | CPU, GPU, memory and battery as live ring gauges, plus thread count, used/total RAM, charge state and live **network throughput** (down / up, auto-scaled B·s⁻¹ / KB·s⁻¹ / MB·s⁻¹; switchable with *Live network speed*). |
 | **Timer** | Three modes, cycled with the header's mode label (where "Clear" sits on the Clipboard tab): **Countdown** (presets, start / pause / reset, +-1 min, wheel to adjust; peeks and sounds at zero), **Stopwatch** (start / pause / reset, counts up), **Reminders** (quick-add +10 / +30 / +60 min, up to 5 pending at once, "Clear all"; each one peeks and sounds when it comes due). |
 | **Tasks** | A checklist. Type in the add field (`call Anna due 17:00`, `send report due tomorrow 9:30`) and press **Enter**; click the circle to tick a task, **x** (or right-click) removes it, **Clear done** empties the finished ones. Open tasks are ordered by due time. A peek appears 10 minutes before a task is due and again when it is due. Tasks are kept in `tasks.txt` next to `config.ini`. |
-| **Agenda** | The next events of a calendar (your Google Calendar live, an `.ics` file or an https / webcal address set as `agenda_source` in `config.ini`) with today's weather beside them (`weather_lat`, `weather_lon`; Open-Meteo, no account). A peek appears `agenda_lead_min` minutes before an event, and the weather peeks once a day. DAILY and WEEKLY repetition (interval, count, until, exceptions, `BYDAY`) is understood; other repeat rules show their first event only, and times without a zone are read as local time. |
-| **Shelf** | A temporary place for files. **Drag a file onto the island** (it opens the Shelf by itself) and let go: the file waits there as a tile with a type icon, name and size. **Click** a tile to open it, **drag it out** into any app (Explorer, mail, a chat, an upload box) to use it, **x** (or middle-click) removes it from the shelf, **Clear** empties it, swipe left/right (or scroll) past five tiles. The collapsed pill shows a small tray and the item count while something waits. See **Shelf** below. |
+| **Agenda** | The next events of a calendar (your Google Calendar live, an `.ics` file or an https / webcal address set as `agenda_source` in `config.ini`) with today's weather beside them (`weather_lat`, `weather_lon`; Open-Meteo, no account). A peek appears `agenda_lead_min` minutes before an event, and the weather peeks once a day. DAILY and WEEKLY repetition (interval, count, until, exceptions, `BYDAY`) is understood; other repeat rules show their first event only, and times without a zone are read as local time. **Month** in the header opens the planner: the weekday grid on the left (today filled, a dot on days with events, as many weeks as the month needs) and the selected day's events in a panel on the right. Click a day to fill the panel, click the panel ("Open day") for that day's full list. With no calendar, **Connect Google** opens the sign-in setup in the island itself. |
+| **Shelf** | Files on the left, **Nearby** devices on the right. **Drag files onto the left side** and they wait as tiles (type icon, name, size); **drop them on a Nearby row** instead and they are sent over LocalSend (a folder tile sends the files inside it). **Click** a tile to open it, **drag it out** into any app (Explorer, mail, a chat, an upload box) to use it, **x** (or middle-click) removes it, **Clear** empties it, scroll past three tiles. The collapsed pill shows a small tray and the item count. See **Shelf** and **Nearby** below. |
 | **Settings** | Every option in the island itself, in six categories: a home page of cards (each with a live summary) opens a category page, **Back** returns. *Look & feel* (style, accent colour, album art, equalizer), *General* (expand mode, hover delay, frame rate, start with Windows, config file), *Peeks* (every peek switch in one grid), *Sounds* (see below), *Focus & games* (do not disturb, full-screen hiding and behaviour, game-bar readout chips) and *Data* (clipboard images, password-manager filter, history size, live network speed, shelf keeps / clears). Changes apply immediately and are saved to `config.ini`. |
 
 Native Win32 layered window + `tiny-skia` software rendering. No webview, no GPU framework,
@@ -25,6 +25,10 @@ Windows 10 1809+ / Windows 11, Rust 1.75+ (stable), MSVC build tools.
 ```
 cargo build --release
 ```
+
+`config.toml` builds `x86_64-pc-windows-gnu`, which now also needs a mingw-w64 `gcc` on `PATH`: the
+LocalSend TLS code (`rustls` with `ring`) compiles a little assembly. `BUILD.bat` builds
+`x86_64-pc-windows-msvc`, where ring uses prebuilt object files - no NASM, Perl or other extra tool.
 
 Result: `target\release\notch-island.exe` - one self-contained file (C runtime linked statically,
 fonts are read from `C:\Windows\Fonts`, nothing else to install). `cargo test` runs the unit tests
@@ -43,6 +47,8 @@ On the first start (and whenever `setup_done = 0` in `config.ini`, or after tray
   4. APIs & Services > Credentials > Create credentials > OAuth client ID > Application type **Desktop app**.
   5. Copy the client ID, click "Paste client ID" in the setup; copy the client secret, click "Paste client secret".
   6. Click "Sign in with Google" and approve read-only calendar access in the browser. The page redirects to `127.0.0.1` on this PC only.
+
+  The Agenda tab's **Connect Google** button opens this same step directly, and starts the browser sign-in right away when both values are already saved - no tray menu needed.
 
   The client is stored as `google_client_id` / `google_client_secret` in `config.ini`, the refresh token in `google.txt` beside it (delete that file to sign out). `agenda_source` becomes `google`. Apps of a project in "Testing" state must be re-approved by Google every 7 days; publish the consent screen to avoid that. Only the primary calendar is read, 14 days ahead.
 
@@ -195,6 +201,52 @@ an OLE drop target (`IDropTarget`, files only, always a *copy* effect). Dragging
 a shell data object (`SHCreateDataObject`). The list, limits, expiry, tile layout and persistence are pure
 code in `src/shelf.rs` and unit-tested; the COM glue is in `src/win.rs`.
 
+## Nearby (LocalSend)
+
+The right-hand rail of the Shelf tab lists phones, laptops and TVs that run
+[LocalSend](https://localsend.org) on the same Wi-Fi. Drag a shelf tile onto a device row - or drag files
+from Explorer straight onto it - and they are sent. Dropping on the left (the tiles) keeps them on the
+shelf instead. Nothing leaves the local network and no account is involved; the rail shows the transfer's
+progress and its outcome.
+
+Notch Island speaks LocalSend v2: it listens for announcements on `224.0.0.167:53317`, sends with
+`POST /api/localsend/v2/prepare-upload` followed by `/upload`, and **receives** on the same TCP port
+(`prepare-upload` / `upload` from the phone). A folder dropped on a device row is sent as the files
+inside it, with their sub-paths kept.
+
+**Receiving.** Files sent to this computer are answered by the island itself. A transfer is shown
+before anything is written: the sender, the number of files and their size, with **Accept** and
+**Decline**. Nothing is saved before Accept; Decline, closing the island or ignoring the card for a
+minute refuses the transfer. After accepting, each transfer gets its own folder and that folder
+appears as a tile on the Shelf when it is complete. The folder is `Downloads\Notch Island` unless
+`nearby_folder` points somewhere else. Both LocalSend modes are accepted on the same port (HTTPS with
+this app's certificate, or plain HTTP for senders with Encryption off). A transfer being written shows
+`From <device> · 45%` in the rail.
+
+**PIN.** A phone can ask for a PIN before sending. When it does, the rail's transfer slot becomes a
+PIN field: type the digits and press Enter (Esc cancels, a wrong PIN fails the send). To make senders
+ask *you*, set `nearby_pin` to a PIN (digits, up to 12); the rail then shows `PIN 1234` so you can read
+it out, and every `prepare-upload` without the matching `X-PIN` header is refused. Leave it empty to
+accept anyone on the local network. The PIN and the receive folder can also be changed inside the
+island: **Settings → Data → Nearby PIN / Received files**, click the field, type and press Enter
+(Esc cancels).
+
+**Encryption.** LocalSend's default HTTPS mode (mutual TLS with self-signed certificates) is supported.
+On first use the app creates its own certificate and keeps it as `%APPDATA%\NotchIsland\localsend.crt`
+and `.key`; the SHA-256 of that certificate is the fingerprint announced to other devices, and a
+receiver checks it against the certificate presented during the handshake (so the receiving device
+trusts this app as one fixed device). In the other direction the app pins the receiver to the fingerprint
+from its announcement and aborts the handshake if the certificate does not match, before any request or
+file content is written. Devices with Encryption off (plain HTTP) work too; the rail shows `encrypted`
+for HTTPS devices. Deleting the two files gives this app a new identity (other devices see it as a new
+device). The receiver still gets its normal accept prompt. Two device rows fit the pill; the number in
+the rail header is the total found.
+
+| Setting (`config.ini` key) | Default | What it does |
+|---|---|---|
+| Receive folder (`nearby_folder`) | `Downloads\Notch Island` | Where received transfers are written, one subfolder per transfer. |
+| Receive PIN (`nearby_pin`) | empty | Digits a sender has to type before this device accepts a transfer. Empty = open to the local network. |
+
 ## How it stays light
 
 * **Zero idle cost.** A collapsed island with nothing playing does nothing: hover is detected with
@@ -241,6 +293,9 @@ src/usage.rs     launch counts and recency behind "Recent" and the frequency boo
 src/emoji.rs     emoji name table and search (pure, unit-tested)
 src/tasks.rs     task list, due times, alerts, note file names, `tasks.txt` text form (pure, unit-tested)
 src/shelf.rs    the Shelf: items, limits, expiry, tile geometry, persistence, copies (pure, unit-tested)
+src/nearby.rs   LocalSend v2: UDP multicast discovery, sending and receiving, mutual TLS with pinned
+                certificates, PIN handshake, one folder per received transfer,
+                prepare-upload / upload, transfer state
 src/timer.rs    countdown state machine (pure, unit-tested)
 src/power.rs    charger / low-battery event detection (pure, unit-tested)
 src/detect.rs   link and colour recognition for clipboard text (pure, unit-tested)

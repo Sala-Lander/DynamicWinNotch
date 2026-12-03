@@ -23,6 +23,7 @@ mod history;
 mod launcher;
 mod layout;
 mod media;
+mod nearby;
 mod notify;
 mod ping;
 mod power;

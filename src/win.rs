@@ -36,6 +36,8 @@ pub const WM_APP_WIFI: u32 = WM_APP + 10;
 pub const WM_APP_AGENDA: u32 = WM_APP + 11;
 /// A result of the first-run setup's background work (location, Google sign-in).
 pub const WM_APP_SETUP: u32 = WM_APP + 12;
+/// The Nearby device list or a transfer changed.
+pub const WM_APP_NEARBY: u32 = WM_APP + 13;
 pub const TIMER_ID: usize = 1;
 const HOTKEY_ID: i32 = 1;
 const LAUNCHER_HOTKEY_ID: i32 = 2;
@@ -82,6 +84,8 @@ pub enum Ev {
     Wifi,
     /// A calendar or weather fetch finished.
     Agenda,
+    /// The Nearby device list or a transfer changed.
+    Nearby,
     /// The setup's location or sign-in job finished.
     Setup,
     /// A character typed while the clipboard search box has focus.
@@ -104,8 +108,9 @@ pub enum Ev {
     Privacy,
     /// A Bluetooth device connected or disconnected (see `devices::spawn_bluetooth`).
     Bluetooth,
-    /// A file drag entered / left the island (see the OLE drop target below).
+    /// A file drag entered / moved over / left the island (see the OLE drop target below).
     DragEnter,
+    DragOver,
     DragLeave,
     /// Files were dropped on the island; fetch them with `take_dropped()`.
     Dropped,
@@ -286,6 +291,7 @@ unsafe extern "system" fn dt_drag_over(_: *mut c_void, _key: u32, _pt: POINTL, e
     if !DRAG_OVER_LOGGED.swap(true, Ordering::Relaxed) {
         drag_log("island drag_over (first)");
     }
+    push(Ev::DragOver);
     if !effect.is_null() {
         *effect = if DRAG_OK.load(Ordering::Relaxed) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
     }
@@ -713,7 +719,7 @@ pub fn push(ev: Ev) {
     QUEUE.with(|q| {
         let mut q = q.borrow_mut();
         // Raw input can fire at 1 kHz; one pending "pointer moved" is all anybody needs.
-        if ev == Ev::Mouse && q.back() == Some(&Ev::Mouse) {
+        if (ev == Ev::Mouse || ev == Ev::DragOver) && q.back() == Some(&ev) {
             return;
         }
         q.push_back(ev);
@@ -856,6 +862,10 @@ unsafe extern "system" fn wndproc(hwnd: HANDLE, msg: u32, wp: usize, lp: isize) 
         }
         WM_APP_SETUP => {
             push(Ev::Setup);
+            0
+        }
+        WM_APP_NEARBY => {
+            push(Ev::Nearby);
             0
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
@@ -1237,6 +1247,12 @@ pub fn spawn_agenda_fetch(hwnd: HANDLE, inbox: Arc<Mutex<agenda::Inbox>>, source
         inbox.lock().unwrap_or_else(|e| e.into_inner()).agenda = Some(data);
         unsafe { PostMessageW(hwnd, WM_APP_AGENDA, 0, 0) };
     });
+}
+
+// ------------------------------------------------------------------ Nearby
+/// Discover LocalSend devices and receive on the LocalSend port (see `nearby.rs`).
+pub fn spawn_nearby(hwnd: HANDLE, shared: Arc<Mutex<crate::nearby::Shared>>, pin: String, folder: String) {
+    crate::nearby::spawn(hwnd, shared, pin, folder);
 }
 
 // ------------------------------------------------------------------ Google

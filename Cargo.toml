@@ -20,6 +20,13 @@ miniz_oxide = "0.8"
 # handling is switched off; it only walks), and the channel its worker threads report over.
 ignore = "0.4"
 crossbeam-channel = "0.5"
+# LocalSend v2 over HTTPS: mutual TLS with self-signed certificates, pinned by certificate
+# fingerprint. `ring` ships prebuilt assembly in its crates.io package for Windows, so besides the
+# C++ build tools Rust already needs there is no NASM/Perl step. `rcgen` makes this app's own
+# certificate and `sha2` hashes certificates for LocalSend's fingerprint identity.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
+sha2 = "0.10"
 
 # The `windows` crate is used for WinRT (Global System Media Transport Controls, thumbnail
 # decoding, the toast-notification listener, Bluetooth device watcher) and the COM master-volume

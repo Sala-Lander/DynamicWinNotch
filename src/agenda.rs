@@ -462,6 +462,71 @@ pub fn upcoming(events: &[Event], now: i64, offset: i64, horizon_days: i64, limi
     out
 }
 
+// ------------------------------------------------------------------ month grid
+
+/// One cell of the Agenda tab's month grid. `day == 0` pads the first / last week;
+/// `events` counts the occurrences that start that day.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MonthDay {
+    pub day: u8,
+    pub events: u8,
+    pub today: bool,
+}
+
+/// Six Monday-first weeks (42 cells) of `month`, with today marked and a count per day.
+pub fn month_grid(events: &[Event], year: i64, month: i64, now: i64, offset: i64) -> Vec<MonthDay> {
+    let month = month.clamp(1, 12);
+    let first = days_from_civil(year, month, 1);
+    let next = if month == 12 { days_from_civil(year + 1, 1, 1) } else { days_from_civil(year, month + 1, 1) };
+    let len = (next - first).max(28);
+    let lead = weekday(first);
+    let today = (now + offset).div_euclid(DAY);
+    let mut out: Vec<MonthDay> = (0..42)
+        .map(|i| {
+            let d = i as i64 - lead + 1;
+            MonthDay {
+                day: if (1..=len).contains(&d) { d as u8 } else { 0 },
+                events: 0,
+                today: first + d - 1 == today,
+            }
+        })
+        .collect();
+    let from = (first - 7) * DAY - offset;
+    for o in upcoming(events, from, offset, len + 14, 400) {
+        let d = (o.start + offset).div_euclid(DAY) - first;
+        if (0..len).contains(&d) {
+            let cell = &mut out[(lead + d) as usize];
+            cell.events = cell.events.saturating_add(1);
+        }
+    }
+    out
+}
+
+/// Number of weeks the grid actually needs (4-6), so the cells can grow on a short month.
+pub fn weeks(cells: &[MonthDay]) -> usize {
+    match cells.iter().rposition(|c| c.day != 0) {
+        Some(i) => (i / 7 + 1).clamp(4, 6),
+        None => 5,
+    }
+}
+
+/// The occurrences that run or start on the civil date, soonest first.
+pub fn on_day(events: &[Event], year: i64, month: i64, day: i64, offset: i64, limit: usize) -> Vec<Occurrence> {
+    let start = days_from_civil(year, month.clamp(1, 12), day.clamp(1, 31)) * DAY - offset;
+    upcoming(events, start, offset, 1, limit)
+}
+
+/// "Dec 2026".
+pub fn month_title(year: i64, month: i64) -> String {
+    format!("{} {year}", MONTHS[(month.clamp(1, 12) - 1) as usize])
+}
+
+/// "Wed 3 Dec" for a day count since 1970-01-01.
+pub fn date_title(days: i64) -> String {
+    let (_, m, d) = civil_from_days(days);
+    format!("{} {d} {}", DAYS[weekday(days) as usize], MONTHS[(m - 1) as usize])
+}
+
 // ---------------------------------------------------------------------- labels
 
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
