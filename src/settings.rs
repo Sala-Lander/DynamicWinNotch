@@ -9,6 +9,7 @@
 use crate::config::{
     gb, sev, AlarmRepeat, AlarmTone, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode, SoundPack,
 };
+use crate::weather::Units;
 use crate::layout::{settings_ctl_right, Rect, Style, ROW_H, VISIBLE_ROWS};
 
 /// Accent swatches offered in the UI (sub-control 0 is "auto", 1.. map to these).
@@ -16,8 +17,6 @@ pub const ACCENTS: [(u8, u8, u8); 6] =
     [(122, 168, 255), (48, 209, 88), (255, 159, 10), (255, 95, 160), (191, 90, 242), (255, 69, 58)];
 
 pub const FPS_STEPS: [u32; 3] = [30, 60, 120];
-/// Percent steps for the text size.
-pub const SCALE_STEPS: [u32; 4] = [100, 110, 125, 150];
 
 /// Game-bar readouts behind the two chip rows, in chip order.
 pub const GB_FRAMES: [u16; 4] = [gb::FPS, gb::LOW1, gb::LOW01, gb::FRAMETIME];
@@ -41,6 +40,10 @@ pub enum Id {
     HistorySize,
     HoverDelay,
     Fps,
+    AgendaPeek,
+    WeatherPeek,
+    AgendaLead,
+    WeatherUnits,
     UiScale,
     TextScale,
     Autostart,
@@ -93,7 +96,7 @@ pub struct Row {
     pub ctl: Ctl,
 }
 
-pub const ROWS: [Row; 41] = [
+pub const ROWS: [Row; 45] = [
     Row { id: Id::ExpandOn, label: "Expand on", ctl: Ctl::Seg(&["Hover", "Click"]) },
     Row { id: Id::Style, label: "Style", ctl: Ctl::Seg(&["Notch", "Island"]) },
     Row { id: Id::Accent, label: "Accent colour", ctl: Ctl::Swatch },
@@ -118,8 +121,12 @@ pub const ROWS: [Row; 41] = [
     Row { id: Id::GameFrames, label: "Game bar: frames", ctl: Ctl::Chips(&["FPS", "1%", "0.1%", "ms"]) },
     Row { id: Id::GameSystem, label: "Game bar: system", ctl: Ctl::Chips(&["CPU", "GPU", "RAM", "Ping", "Net"]) },
     Row { id: Id::HoverDelay, label: "Hover delay", ctl: Ctl::Step },
+    Row { id: Id::AgendaPeek, label: "Agenda peek", ctl: Ctl::Toggle },
+    Row { id: Id::AgendaLead, label: "Agenda lead time", ctl: Ctl::Step },
+    Row { id: Id::WeatherPeek, label: "Weather peek", ctl: Ctl::Toggle },
+    Row { id: Id::WeatherUnits, label: "Temperature", ctl: Ctl::Seg(&["\u{b0}C", "\u{b0}F"]) },
     Row { id: Id::UiScale, label: "Island size", ctl: Ctl::Step },
-    Row { id: Id::TextScale, label: "Text size", ctl: Ctl::Seg(&["100%", "110%", "125%", "150%"]) },
+    Row { id: Id::TextScale, label: "Text size", ctl: Ctl::Step },
     Row { id: Id::Fps, label: "Frame rate", ctl: Ctl::Seg(&["30", "60", "120"]) },
     Row { id: Id::NetSpeed, label: "Live network speed", ctl: Ctl::Toggle },
     Row { id: Id::Autostart, label: "Start with Windows", ctl: Ctl::Toggle },
@@ -226,7 +233,17 @@ impl RowList {
 pub fn rows_of(cat: Cat, c: &Config) -> RowList {
     match cat {
         Cat::Look => RowList::from(&[Id::Style, Id::UiScale, Id::TextScale, Id::Accent, Id::AlbumArt, Id::Equalizer]),
-        Cat::General => RowList::from(&[Id::ExpandOn, Id::HoverDelay, Id::Fps, Id::Autostart, Id::ConfigFile]),
+        Cat::General => RowList::from(&[
+            Id::ExpandOn,
+            Id::HoverDelay,
+            Id::Fps,
+            Id::AgendaPeek,
+            Id::AgendaLead,
+            Id::WeatherPeek,
+            Id::WeatherUnits,
+            Id::Autostart,
+            Id::ConfigFile,
+        ]),
         Cat::Peeks => RowList::from(&[
             Id::AutoPeek,
             Id::PowerAlerts,
@@ -503,6 +520,8 @@ fn toggle_cfg(id: Id, c: &Config) -> bool {
         Id::LockPeek => c.lock_peek,
         Id::BtPeek => c.bt_peek,
         Id::PrivacyDot => c.privacy_dot,
+        Id::AgendaPeek => c.agenda_peek,
+        Id::WeatherPeek => c.weather_peek,
         Id::DownloadPeek => c.download_peek,
         Id::WifiPeek => c.wifi_peek,
         Id::ShelfPeek => c.shelf_peek,
@@ -526,7 +545,7 @@ pub fn seg_selected(id: Id, c: &Config) -> Option<usize> {
         Id::ExpandOn => Some((c.expand_on == ExpandOn::Click) as usize),
         Id::Style => Some((c.style == Style::Island) as usize),
         Id::Fps => FPS_STEPS.iter().position(|&f| f == c.fps_cap),
-        Id::TextScale => SCALE_STEPS.iter().position(|&f| f == c.text_scale),
+        Id::WeatherUnits => Some((c.weather_units == Units::Fahrenheit) as usize),
         Id::FullscreenMode => Some((c.fullscreen_mode == FullscreenMode::GameBar) as usize),
         Id::Dnd => Some(match c.dnd {
             Dnd::Off => 0,
@@ -590,6 +609,8 @@ pub fn step_text(id: Id, c: &Config) -> String {
         Id::HoverDelay => format!("{} ms", c.hover_delay_ms),
         Id::SoundVolume => format!("{}%", c.sound_volume),
         Id::UiScale => format!("{}%", c.ui_scale),
+        Id::AgendaLead => format!("{} min", c.agenda_lead_min),
+        Id::TextScale => format!("{}%", c.text_scale),
         _ => String::new(),
     }
 }
@@ -632,6 +653,8 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
         Id::LockPeek => c.lock_peek = !c.lock_peek,
         Id::BtPeek => c.bt_peek = !c.bt_peek,
         Id::PrivacyDot => c.privacy_dot = !c.privacy_dot,
+        Id::AgendaPeek => c.agenda_peek = !c.agenda_peek,
+        Id::WeatherPeek => c.weather_peek = !c.weather_peek,
         Id::DownloadPeek => c.download_peek = !c.download_peek,
         Id::WifiPeek => c.wifi_peek = !c.wifi_peek,
         Id::ShelfPeek => c.shelf_peek = !c.shelf_peek,
@@ -672,14 +695,18 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
                 c.fps_cap = f;
             }
         }
+        Id::AgendaLead => {
+            let d = if sub == 0 { -1 } else { 1 };
+            c.agenda_lead_min = step(c.agenda_lead_min as i64, d, 5, 5, 120) as u32;
+        }
+        Id::WeatherUnits => c.weather_units = if sub == 1 { Units::Fahrenheit } else { Units::Celsius },
         Id::UiScale => {
             let d = if sub == 0 { -1 } else { 1 };
             c.ui_scale = step(c.ui_scale as i64, d, 5, 80, 150) as u32;
         }
         Id::TextScale => {
-            if let Some(&f) = SCALE_STEPS.get(sub) {
-                c.text_scale = f;
-            }
+            let d = if sub == 0 { -1 } else { 1 };
+            c.text_scale = step(c.text_scale as i64, d, 5, 80, 150) as u32;
         }
         Id::SoundsOn => c.sounds = !c.sounds,
         Id::SoundVolume => {
@@ -801,7 +828,7 @@ mod tests {
         // Focus (game bar on), General, Sounds and Data scroll; Look and the Peeks grid fit exactly.
         assert_eq!(Page::new(Some(Cat::Look), &c).max_scroll(), 2.0);
         assert_eq!(Page::new(Some(Cat::Data), &c).max_scroll(), 2.0);
-        assert_eq!(Page::new(Some(Cat::General), &c).max_scroll(), 1.0);
+        assert_eq!(Page::new(Some(Cat::General), &c).max_scroll(), 5.0);
         assert_eq!(Page::new(Some(Cat::Peeks), &c).max_scroll(), 0.0);
         assert_eq!(Page::new(None, &c).max_scroll(), 0.0);
         c.sounds = true;
@@ -960,10 +987,12 @@ mod tests {
         assert_eq!(apply(&mut c, false, Id::UiScale, 0), Action::Nothing);
         c.ui_scale = 150;
         assert_eq!(apply(&mut c, false, Id::UiScale, 1), Action::Nothing);
-        assert_eq!(apply(&mut c, false, Id::TextScale, 3), Action::Changed);
-        assert_eq!(c.text_scale, 150);
+        assert_eq!(apply(&mut c, false, Id::TextScale, 1), Action::Changed);
+        assert_eq!(c.text_scale, 105);
         c.text_scale = 137;
-        assert_eq!(seg_selected(Id::TextScale, &c), None);
+        apply(&mut c, false, Id::TextScale, 1);
+        assert_eq!(c.text_scale, 140, "hand-edited values snap to the grid");
+        assert_eq!(step_text(Id::TextScale, &c), "140%");
 
         assert_eq!(swatch_selected(&c), Some(0));
         apply(&mut c, false, Id::Accent, 3);

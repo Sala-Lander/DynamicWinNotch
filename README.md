@@ -11,6 +11,7 @@ small control surface with seven tabs.
 | **System** | CPU, GPU, memory and battery as live ring gauges, plus thread count, used/total RAM, charge state and live **network throughput** (down / up, auto-scaled B·s⁻¹ / KB·s⁻¹ / MB·s⁻¹; switchable with *Live network speed*). |
 | **Timer** | Three modes, cycled with the header's mode label (where "Clear" sits on the Clipboard tab): **Countdown** (presets, start / pause / reset, +-1 min, wheel to adjust; peeks and sounds at zero), **Stopwatch** (start / pause / reset, counts up), **Reminders** (quick-add +10 / +30 / +60 min, up to 5 pending at once, "Clear all"; each one peeks and sounds when it comes due). |
 | **Tasks** | A checklist. Type in the add field (`call Anna due 17:00`, `send report due tomorrow 9:30`) and press **Enter**; click the circle to tick a task, **x** (or right-click) removes it, **Clear done** empties the finished ones. Open tasks are ordered by due time. A peek appears 10 minutes before a task is due and again when it is due. Tasks are kept in `tasks.txt` next to `config.ini`. |
+| **Agenda** | The next events of a calendar (an `.ics` file or an https / webcal address set as `agenda_source` in `config.ini`) with today's weather beside them (`weather_lat`, `weather_lon`; Open-Meteo, no account). A peek appears `agenda_lead_min` minutes before an event, and the weather peeks once a day. DAILY and WEEKLY repetition (interval, count, until, exceptions, `BYDAY`) is understood; other repeat rules show their first event only, and times without a zone are read as local time. |
 | **Shelf** | A temporary place for files. **Drag a file onto the island** (it opens the Shelf by itself) and let go: the file waits there as a tile with a type icon, name and size. **Click** a tile to open it, **drag it out** into any app (Explorer, mail, a chat, an upload box) to use it, **x** (or middle-click) removes it from the shelf, **Clear** empties it, swipe left/right (or scroll) past five tiles. The collapsed pill shows a small tray and the item count while something waits. See **Shelf** below. |
 | **Settings** | Every option in the island itself, in six categories: a home page of cards (each with a live summary) opens a category page, **Back** returns. *Look & feel* (style, accent colour, album art, equalizer), *General* (expand mode, hover delay, frame rate, start with Windows, config file), *Peeks* (every peek switch in one grid), *Sounds* (see below), *Focus & games* (do not disturb, full-screen hiding and behaviour, game-bar readout chips) and *Data* (clipboard images, password-manager filter, history size, live network speed, shelf keeps / clears). Changes apply immediately and are saved to `config.ini`. |
 
@@ -63,7 +64,7 @@ created on first run and rewritten (with comments) whenever you change a setting
 `clip_images`, `image_budget_mb` (compressed-image memory budget, 8-512), `album_art`, `equalizer`,
 `auto_peek`, `power_alerts`, `privacy_filter`, `hotkey`, `launcher_hotkey` (default `ctrl+alt+space`, `off` disables it), `hide_fullscreen`, `fps_cap`,
 `notifications` (toast-notification peeks - see **Limitations**), `volume_peek`, `brightness_peek`,
-`ui_scale` (island size in percent, Settings steps it with + / -), `text_scale` (text size in percent, same steps), `lock_peek`, `bt_peek`, `privacy_dot`, `download_peek`, `wifi_peek`, `shelf_peek` (all 1/0), `downloads_dir` (folder watched for downloads, empty = your Downloads folder, applies after a restart), `dnd` (`off` / `on` / `games`), `fullscreen_mode`
+`ui_scale` (island size in percent, Settings steps it with + / -), `text_scale` (text size in percent, same + / - steps), `lock_peek`, `bt_peek`, `privacy_dot`, `download_peek`, `wifi_peek`, `shelf_peek` (all 1/0), `downloads_dir` (folder watched for downloads, empty = your Downloads folder, applies after a restart), `dnd` (`off` / `on` / `games`), `fullscreen_mode`
 (`hide` or `gamebar`, what `hide_fullscreen` switches to when triggered), `gamebar_items`
 (comma list of `fps,low1,low01,frametime,cpu,gpu,ram,ping,net`, or `none`), `ping_host` (default
 `1.1.1.1`), `net_speed` (live network throughput, 1/0), the sound keys (see **Sounds**), the shelf keys
@@ -206,6 +207,7 @@ code in `src/shelf.rs` and unit-tested; the COM glue is in `src/win.rs`.
   the worker thread.
 * **Timer costs one wake-up per second, only while it runs.** Paused or idle, it schedules nothing.
 * **Downloads and Wi-Fi cost nothing while idle.** The folder watcher and the network event sleep until Windows signals a change; the folder is rescanned every 2 s only while a partial download file exists.
+* **Agenda and weather run only when due.** With no `agenda_source` and no position set nothing runs. With peeks on, the calendar is re-read every 30 minutes (5 after a failure) and one deadline is armed for the next "starts soon" moment; the weather is fetched at start-up, when the Agenda tab opens (never more often than every 30 minutes, and only while the island is on screen) and once after midnight for the daily peek. Fetches run on a short-lived thread.
 * **Tasks cost one wake-up per alert.** The next "due soon" or "due now" moment is the only deadline a task list arms; with no pending due times nothing is scheduled.
 
 ## Layout
@@ -233,6 +235,8 @@ src/media.rs    GSMTC worker thread + cover-art decoding
 src/notify.rs   toast-notification worker thread (WinRT UserNotificationListener, best-effort)
 src/devices.rs  volume (COM callback), mic / camera (registry notifications), Bluetooth (DeviceWatcher),
                 downloads folder (change notification), Wi-Fi (WinRT network status event)
+src/agenda.rs   .ics reader, repetition, upcoming events, labels, alert rule (pure, unit-tested)
+src/weather.rs  Open-Meteo request and reply reader, conditions, refresh rules (pure, unit-tested)
 src/activity.rs pure logic: download tracking and speed, Wi-Fi event dedupe and texts, mic / camera start rule
 src/clip.rs     clipboard worker: files, text, images (arboard + Win32), compression, thumbnails
 src/sys.rs      CPU / GPU / RAM / network / battery sampling (GPU and network via PDH)

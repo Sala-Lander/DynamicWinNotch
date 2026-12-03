@@ -10,7 +10,7 @@ use crate::ffi::{
     WaitForSingleObject, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_SIZE, HANDLE, INFINITE, HKEY_CURRENT_USER, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
     RRF_RT_REG_QWORD,
 };
-use crate::activity::{part_name, Link, Part};
+use crate::activity::{consent_active, part_name, Link, Part};
 use crate::win::{WM_APP_BT, WM_APP_DOWNLOAD, WM_APP_PRIVACY, WM_APP_VOLUME, WM_APP_WIFI};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -95,12 +95,6 @@ const CONSENT: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityA
 pub struct InUse {
     pub mic: Option<String>,
     pub cam: Option<String>,
-}
-
-/// Windows stamps `LastUsedTimeStart` when an app opens the device and `LastUsedTimeStop` (0
-/// while still open) when it closes it.
-pub fn consent_active(start: Option<u64>, stop: Option<u64>) -> bool {
-    start.unwrap_or(0) != 0 && stop == Some(0)
 }
 
 /// Readable name from a consent-store key: `C:#Program Files#Zoom#bin#Zoom.exe` -> `Zoom`,
@@ -420,8 +414,5 @@ mod tests {
     #[test]
     fn consent_in_use_rules() {
         assert!(consent_active(Some(133_000_000_000_000_000), Some(0)));
-        assert!(!consent_active(Some(133_000_000_000_000_000), Some(133_000_000_000_000_001)));
-        assert!(!consent_active(Some(0), Some(0)));
-        assert!(!consent_active(None, None));
     }
 }

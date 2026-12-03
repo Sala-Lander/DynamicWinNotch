@@ -18,6 +18,7 @@ use crate::shelf::{self, Shelf};
 use crate::sys::Stats;
 use crate::tasks::{self, DueState, Tasks};
 use crate::timer::fmt_clock;
+use crate::weather::{self, Kind as Sky, Weather};
 use crate::util::{fmt_bytes, fmt_rate, fmt_time, lerp, marquee_offset, smoothstep};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 use tiny_skia::{Color, Pixmap};
@@ -48,6 +49,27 @@ pub enum PeekKind {
     Download(bool),
     /// Wi-Fi connected (`true`) or disconnected.
     Wifi(bool),
+    /// A calendar event is about to start.
+    Agenda,
+    /// Today's weather.
+    Weather(Sky),
+}
+
+/// One line of the Agenda tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgendaRow {
+    pub when: String,
+    pub title: String,
+    pub running: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgendaState {
+    /// No calendar configured.
+    NoSource,
+    Loading,
+    Failed,
+    Ready,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -163,6 +185,12 @@ pub struct Scene<'a> {
     pub task_input: &'a str,
     pub task_active: bool,
     pub utc_offset: i64,
+    /// The Agenda tab: upcoming events, the state of the calendar read, the latest weather and
+    /// whether a location is configured at all.
+    pub agenda_rows: &'a [AgendaRow],
+    pub agenda_state: AgendaState,
+    pub weather: Option<&'a Weather>,
+    pub weather_configured: bool,
     /// The launcher panel while it is open or closing; `None` = the island as usual.
     pub launcher: Option<LauncherScene<'a>>,
 }
@@ -543,6 +571,14 @@ fn draw_peek(cv: &mut Canvas, sc: &Scene, pk: &PeekInfo, a: f32, reserved: f32) 
             cv.fill_rrect(cell, 8.0, white(0.10 * a));
             cv.fill_circle(cell.cx(), cy, 6.0, rgba(if cam { CAM_GREEN } else { MIC_ORANGE }, a));
         }
+        PeekKind::Agenda => {
+            cv.fill_rrect(cell, 8.0, white(0.10 * a));
+            draw_calendar(cv, cell.cx(), cy, rgba(sc.accent, a));
+        }
+        PeekKind::Weather(sky) => {
+            cv.fill_rrect(cell, 8.0, white(0.10 * a));
+            draw_weather_icon(cv, cell.cx(), cy, sky, true, 0.9, a);
+        }
         PeekKind::Bluetooth(connected) => {
             cv.fill_rrect(cell, 8.0, white(0.10 * a));
             let col = if connected { rgba(sc.accent, a) } else { white(0.5 * a) };
@@ -689,6 +725,92 @@ fn draw_bt_rune(cv: &mut Canvas, cx: f32, cy: f32, col: Color) {
     pb.line_to(cx - 4.5, cy + 4.0);
     if let Some(path) = pb.finish() {
         cv.stroke(&path, 1.6, col, true);
+    }
+}
+
+/// A small calendar page.
+fn draw_calendar(cv: &mut Canvas, cx: f32, cy: f32, col: Color) {
+    if let Some(p) = gfx::rrect(Rect::new(cx - 8.0, cy - 7.0, 16.0, 15.0), 3.0) {
+        cv.stroke(&p, 1.6, col, false);
+    }
+    cv.fill_rrect(Rect::new(cx - 8.0, cy - 7.0, 16.0, 5.0), 2.0, col);
+    for (dx, dy) in [(-4.0, 2.0), (0.0, 2.0), (4.0, 2.0), (-4.0, 5.0)] {
+        cv.fill_circle(cx + dx, cy + dy, 1.0, col);
+    }
+}
+
+fn cloud_shape(cv: &mut Canvas, x: f32, y: f32, k: f32, col: Color) {
+    cv.fill_circle(x - 4.5 * k, y + 1.0 * k, 4.5 * k, col);
+    cv.fill_circle(x + 1.0 * k, y - 2.0 * k, 5.5 * k, col);
+    cv.fill_circle(x + 6.0 * k, y + 1.5 * k, 4.0 * k, col);
+    cv.fill_rrect(Rect::new(x - 9.0 * k, y + 1.0 * k, 19.0 * k, 5.0 * k), 2.5 * k, col);
+}
+
+fn sun_shape(cv: &mut Canvas, x: f32, y: f32, k: f32, col: Color) {
+    cv.fill_circle(x, y, 4.5 * k, col);
+    let mut pb = tiny_skia::PathBuilder::new();
+    for i in 0..8 {
+        let ang = i as f32 * FRAC_PI_4;
+        pb.move_to(x + ang.cos() * 7.0 * k, y + ang.sin() * 7.0 * k);
+        pb.line_to(x + ang.cos() * 9.5 * k, y + ang.sin() * 9.5 * k);
+    }
+    if let Some(p) = pb.finish() {
+        cv.stroke(&p, 1.5 * k, col, true);
+    }
+}
+
+/// Weather glyph centred on (cx, cy); `k` = 1.0 fits a 28 px box.
+fn draw_weather_icon(cv: &mut Canvas, cx: f32, cy: f32, sky: Sky, day: bool, k: f32, a: f32) {
+    const SUN: (u8, u8, u8) = (255, 204, 64);
+    const MOON: (u8, u8, u8) = (190, 205, 235);
+    const CLOUD: (u8, u8, u8) = (205, 212, 224);
+    const RAIN: (u8, u8, u8) = (110, 170, 255);
+    let cloud = rgba(CLOUD, a);
+    let strokes = |cv: &mut Canvas, segs: &[((f32, f32), (f32, f32))], col: Color, w: f32| {
+        let mut pb = tiny_skia::PathBuilder::new();
+        for &((x0, y0), (x1, y1)) in segs {
+            pb.move_to(cx + x0 * k, cy + y0 * k);
+            pb.line_to(cx + x1 * k, cy + y1 * k);
+        }
+        if let Some(p) = pb.finish() {
+            cv.stroke(&p, w * k, col, true);
+        }
+    };
+    match sky {
+        Sky::Clear if day => sun_shape(cv, cx, cy, k, rgba(SUN, a)),
+        Sky::Clear => cv.fill_circle(cx, cy, 6.0 * k, rgba(MOON, a)),
+        Sky::PartlyCloudy => {
+            if day {
+                sun_shape(cv, cx - 4.0 * k, cy - 4.0 * k, 0.8 * k, rgba(SUN, a));
+            } else {
+                cv.fill_circle(cx - 4.0 * k, cy - 4.0 * k, 4.5 * k, rgba(MOON, a));
+            }
+            cloud_shape(cv, cx + 1.0 * k, cy + 3.0 * k, 0.9 * k, cloud);
+        }
+        Sky::Cloudy => cloud_shape(cv, cx, cy, 1.1 * k, cloud),
+        Sky::Fog => {
+            cloud_shape(cv, cx, cy - 4.0 * k, 0.9 * k, cloud);
+            strokes(cv, &[((-8.0, 5.0), (8.0, 5.0)), ((-5.0, 9.0), (10.0, 9.0))], cloud, 1.6);
+        }
+        Sky::Drizzle | Sky::Rain => {
+            cloud_shape(cv, cx, cy - 4.0 * k, 0.9 * k, cloud);
+            let drops: &[((f32, f32), (f32, f32))] = if sky == Sky::Rain {
+                &[((-5.0, 5.0), (-7.0, 10.0)), ((0.0, 5.0), (-2.0, 10.0)), ((5.0, 5.0), (3.0, 10.0))]
+            } else {
+                &[((-3.0, 6.0), (-4.0, 8.5)), ((3.0, 6.0), (2.0, 8.5))]
+            };
+            strokes(cv, drops, rgba(RAIN, a), 1.6);
+        }
+        Sky::Snow => {
+            cloud_shape(cv, cx, cy - 4.0 * k, 0.9 * k, cloud);
+            for dx in [-5.0, 0.0, 5.0] {
+                cv.fill_circle(cx + dx * k, cy + 8.0 * k, 1.3 * k, white(0.9 * a));
+            }
+        }
+        Sky::Thunder => {
+            cloud_shape(cv, cx, cy - 4.0 * k, 0.9 * k, rgba((150, 158, 175), a));
+            strokes(cv, &[((1.0, 3.0), (-3.0, 8.0)), ((-3.0, 8.0), (2.0, 8.0)), ((2.0, 8.0), (-2.0, 13.0))], rgba(SUN, a), 1.7);
+        }
     }
 }
 
@@ -922,7 +1044,7 @@ fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
         let act = 1.0 - (sc.tab_pos - i as f32).abs().min(1.0);
         let hov = if matches!(sc.hover, Hit::Tab(j) if j == i) { 1.0 } else { 0.0 };
         let alpha = (0.45 + 0.55 * act + 0.25 * hov * (1.0 - act)).min(1.0) * a;
-        cv.text_centered(tab.short(), r.cx(), r.y + 16.0, 10.5, Weight::Semibold, WHITE, alpha);
+        cv.text_centered(tab.short(), r.cx(), r.y + 16.0, 10.0, Weight::Semibold, WHITE, alpha);
     }
 
     draw_pin(cv, g.pin, sc.pinned, sc.hover == Hit::Pin, sc.accent, a);
@@ -950,14 +1072,14 @@ fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
         let al = if sc.hover == Hit::Clear { 0.9 } else { 0.5 };
         cv.text("Clear done", g.clear.x + 4.0, g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, al * tasks_vis * a);
     }
-    let shelf_vis = 1.0 - (sc.tab_pos - 5.0).abs().min(1.0);
+    let shelf_vis = 1.0 - (sc.tab_pos - 6.0).abs().min(1.0);
     if shelf_vis > 0.01 && !sc.shelf.is_empty() {
         let al = if sc.hover == Hit::Clear { 0.9 } else { 0.5 };
         cv.text("Clear", g.clear.x + 4.0, g.clear.y + 16.0, 11.5, Weight::Semibold, WHITE, al * shelf_vis * a);
     }
     // Settings: "Back" inside a category (it flashes in the accent colour after a change, which
     // replaces the old "Saved" note), the "Saved" note on the home page.
-    let set_vis = 1.0 - (sc.tab_pos - 6.0).abs().min(1.0);
+    let set_vis = 1.0 - (sc.tab_pos - 7.0).abs().min(1.0);
     if set_vis > 0.01 {
         if sc.scat.is_some() {
             let hov = sc.hover == Hit::Back;
@@ -986,11 +1108,70 @@ fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
             2 => page_system(cv, sc, ox, pa),
             3 => page_timer(cv, sc, ox, pa),
             4 => page_tasks(cv, sc, ox, pa),
-            5 => page_shelf(cv, sc, ox, pa),
+            5 => page_agenda(cv, sc, ox, pa),
+            6 => page_shelf(cv, sc, ox, pa),
             _ => page_settings(cv, sc, ox, pa),
         }
     }
     marquee
+}
+
+// ------------------------------------------------------------------- agenda
+fn page_agenda(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
+    let c = sc.geo.content;
+    let card = Rect::new(c.right() - 142.0 + ox, c.y, 142.0, c.h);
+    let x0 = c.x + ox;
+    let list_w = card.x - x0 - 12.0;
+    let msg = |cv: &mut Canvas, l1: &str, l2: &str| {
+        let cx = x0 + list_w * 0.5;
+        cv.text_centered(l1, cx, c.y + 46.0, 13.0, Weight::Semibold, WHITE, 0.7 * a);
+        let shown = cv.fit(l2, 11.0, Weight::Regular, list_w);
+        cv.text_centered(&shown, cx, c.y + 64.0, 11.0, Weight::Regular, WHITE, 0.4 * a);
+    };
+    match sc.agenda_state {
+        AgendaState::NoSource => msg(cv, "No calendar yet", "Set agenda_source in config.ini"),
+        AgendaState::Loading => msg(cv, "Loading\u{2026}", ""),
+        AgendaState::Failed => msg(cv, "Couldn't read the calendar", "Check agenda_source in config.ini"),
+        AgendaState::Ready if sc.agenda_rows.is_empty() => msg(cv, "Nothing coming up", "The next two weeks are clear"),
+        AgendaState::Ready => {
+            for (i, row) in sc.agenda_rows.iter().enumerate() {
+                let base = c.y + 17.0 + i as f32 * 22.0;
+                let when_col = if row.running { sc.accent } else { WHITE };
+                let when = cv.fit(&row.when, 11.0, Weight::Semibold, list_w * 0.5);
+                cv.text(&when, x0, base, 11.0, Weight::Semibold, when_col, (if row.running { 0.95 } else { 0.55 }) * a);
+                let tx = x0 + cv.text_width(&when, 11.0, Weight::Semibold).max(64.0) + 10.0;
+                let title = cv.fit(&row.title, 12.5, Weight::Regular, (x0 + list_w - tx).max(20.0));
+                cv.text(&title, tx, base, 12.5, Weight::Regular, WHITE, 0.9 * a);
+            }
+        }
+    }
+
+    cv.fill_rrect(card, 14.0, white(0.07 * a));
+    match sc.weather {
+        Some(w) => {
+            let (text, sky) = weather::describe(w.code);
+            draw_weather_icon(cv, card.x + 30.0, card.y + 30.0, sky, w.day, 1.3, a);
+            cv.text(&weather::temp_text(w.temp), card.x + 62.0, card.y + 41.0, 30.0, Weight::Semibold, WHITE, 0.95 * a);
+            let shown = cv.fit(text, 12.0, Weight::Semibold, card.w - 24.0);
+            cv.text(&shown, card.x + 14.0, card.y + 68.0, 12.0, Weight::Semibold, WHITE, 0.8 * a);
+            let range = match (w.hi, w.lo) {
+                (Some(hi), Some(lo)) => format!("H {}  L {}", weather::temp_text(hi), weather::temp_text(lo)),
+                _ => String::new(),
+            };
+            cv.text(&range, card.x + 14.0, card.y + 85.0, 11.0, Weight::Regular, WHITE, 0.55 * a);
+            cv.text(&weather::wind_text(w.wind, w.units), card.x + 14.0, card.y + 101.0, 11.0, Weight::Regular, WHITE, 0.4 * a);
+        }
+        None => {
+            let (l1, l2) = if sc.weather_configured {
+                ("Weather", "Loading\u{2026}")
+            } else {
+                ("Weather", "Set weather_lat and weather_lon")
+            };
+            cv.text_centered(l1, card.cx(), card.cy() - 2.0, 12.0, Weight::Semibold, WHITE, 0.6 * a);
+            let shown = cv.fit(l2, 10.0, Weight::Regular, card.w - 16.0);
+            cv.text_centered(&shown, card.cx(), card.cy() + 15.0, 10.0, Weight::Regular, WHITE, 0.35 * a);
+        }
+    }
 }
 
 // -------------------------------------------------------------------- media

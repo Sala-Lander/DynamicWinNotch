@@ -21,6 +21,7 @@ use crate::layout::{
     self, Geo, Hit, Rect, Tab, CLIP_VISIBLE_ROWS, COLLAPSED, EXPANDED, PEEK, TAB_COUNT, TIMER_PRESETS, VISIBLE_ROWS,
 };
 use crate::convert::{self, RateStatus, RatesReply};
+use crate::{agenda, weather};
 use crate::activity::{self, Device, Downloads, Link, Wifi, WifiEvent};
 use crate::devices::{self, BtEvent, InUse};
 use crate::media::{self, Cmd, MediaView, Msg, Shared};
@@ -214,6 +215,25 @@ pub struct App {
     wifi_shown: Option<WifiEvent>,
     wifi_probe: Arc<Mutex<Option<(u64, u32)>>>,
     wifi_probe_id: u64,
+    agenda_events: Vec<agenda::Event>,
+    agenda_ok: Option<u64>,
+    agenda_try: Option<u64>,
+    agenda_busy: bool,
+    agenda_failed: bool,
+    /// Start times (unix) of events already announced.
+    agenda_alerted: Vec<i64>,
+    agenda_alert_at: Option<Instant>,
+    agenda_refresh_at: Option<Instant>,
+    /// Rows of the Agenda tab and the minute they were computed for.
+    agenda_rows: Vec<ui::AgendaRow>,
+    agenda_rows_min: u64,
+    weather: Option<weather::Weather>,
+    weather_ok: Option<u64>,
+    weather_try: Option<u64>,
+    weather_busy: bool,
+    weather_peek_day: Option<i64>,
+    weather_refresh_at: Option<Instant>,
+    inbox: Arc<Mutex<agenda::Inbox>>,
     /// Last reported screen brightness (the first report after start-up is only a baseline).
     brightness: Option<u32>,
     /// Caps / Num Lock key pressed: read its new state at this instant.
@@ -282,6 +302,8 @@ impl App {
         clip.set_budget(cfg.image_budget_mb as usize * 1024 * 1024);
         let sounds = Sounds::new(&cfg);
         let shelf = load_shelf(&cfg);
+        let agenda_first = (cfg.agenda_peek && agenda::source_of(&cfg.agenda_source) != agenda::Source::None).then(Instant::now);
+        let weather_first = (cfg.weather_peek && cfg.weather_lat.is_some() && cfg.weather_lon.is_some()).then(Instant::now);
         let mut app = App {
             geo: layout::geo(cfg.style),
             clip,
@@ -378,6 +400,25 @@ impl App {
             wifi_shown: None,
             wifi_probe: Arc::default(),
             wifi_probe_id: 0,
+            agenda_events: Vec::new(),
+            agenda_ok: None,
+            agenda_try: None,
+            agenda_busy: false,
+            agenda_failed: false,
+            agenda_alerted: Vec::new(),
+            agenda_alert_at: None,
+            // With peeks on, the first read happens right after start-up; otherwise nothing runs
+            // until the Agenda tab is opened.
+            agenda_refresh_at: agenda_first,
+            agenda_rows: Vec::new(),
+            agenda_rows_min: u64::MAX,
+            weather: None,
+            weather_ok: None,
+            weather_try: None,
+            weather_busy: false,
+            weather_peek_day: None,
+            weather_refresh_at: weather_first,
+            inbox: Arc::default(),
             lock_check: None,
             brightness: None,
             game_bar: false,
@@ -648,6 +689,9 @@ impl App {
         if self.tab == Tab::Shelf {
             self.shelf_prune();
         }
+        if self.tab == Tab::Agenda {
+            self.refresh_agenda_view();
+        }
     }
 
     fn collapse(&mut self) {
@@ -690,6 +734,9 @@ impl App {
         if t == Tab::Shelf {
             self.shelf_prune();
         }
+        if t == Tab::Agenda {
+            self.refresh_agenda_view();
+        }
         if t == Tab::Settings {
             self.autostart = win::autostart_enabled(); // may have been changed from the tray menu
             self.open_settings_cat(None); // always start on the category cards
@@ -697,9 +744,10 @@ impl App {
         self.dirty = true;
     }
 
-    fn start_peek(&mut self, info: PeekInfo, for_ms: u64, now: Instant) {
+    /// Shows a peek; `false` when it was skipped (island open, launcher open, Do not disturb).
+    fn start_peek(&mut self, info: PeekInfo, for_ms: u64, now: Instant) -> bool {
         if self.expanded || self.lau_open {
-            return;
+            return false;
         }
         let quiet = matches!(
             info.kind,
@@ -707,13 +755,15 @@ impl App {
                 | PeekKind::Privacy(_)
                 | PeekKind::Download(_)
                 | PeekKind::Wifi(_)
+                | PeekKind::Weather(_)
         );
         if quiet && self.dnd_active() {
-            return;
+            return false;
         }
         self.peek = Some((info, now + Duration::from_millis(for_ms)));
         self.trimmed = false;
         self.dirty = true;
+        true
     }
 
     fn dnd_active(&self) -> bool {
@@ -798,6 +848,138 @@ impl App {
             };
             self.start_peek(PeekInfo::new(PeekKind::Privacy(cam), title.to_string(), app), PEEK_MS, now);
         }
+    }
+
+    /// Starts a calendar read unless none is configured, one is running, or the last good read
+    /// is younger than `max_age` seconds.
+    fn ensure_agenda(&mut self, max_age: u64) {
+        let source = agenda::source_of(&self.cfg.agenda_source);
+        if source == agenda::Source::None || self.agenda_busy {
+            return;
+        }
+        let t = unix_now();
+        let fresh = self.agenda_ok.is_some_and(|o| t.saturating_sub(o) < max_age);
+        let just_tried = self.agenda_try.is_some_and(|o| t.saturating_sub(o) < 20);
+        if fresh || just_tried {
+            return;
+        }
+        self.agenda_busy = true;
+        self.agenda_try = Some(t);
+        win::spawn_agenda_fetch(self.win.hwnd, self.inbox.clone(), source);
+    }
+
+    /// Starts a weather read when a position is set, the island is on screen and the last reading
+    /// is older than the refresh interval.
+    fn ensure_weather(&mut self) {
+        let (Some(lat), Some(lon)) = (self.cfg.weather_lat, self.cfg.weather_lon) else { return };
+        if self.weather_busy || !self.win.is_visible() {
+            return;
+        }
+        let t = unix_now();
+        if !weather::should_fetch(self.weather_ok, self.weather_try, t) {
+            return;
+        }
+        self.weather_busy = true;
+        self.weather_try = Some(t);
+        win::spawn_weather_fetch(self.win.hwnd, self.inbox.clone(), lat, lon, self.cfg.weather_units);
+    }
+
+    /// Opening the Agenda tab: refresh stale data and rebuild the rows.
+    fn refresh_agenda_view(&mut self) {
+        self.ensure_agenda(300);
+        self.ensure_weather();
+        self.agenda_rows_min = u64::MAX;
+    }
+
+    /// A calendar or weather fetch finished.
+    fn on_agenda_data(&mut self, now: Instant) {
+        let (cal, wx) = {
+            let mut inbox = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
+            (inbox.agenda.take(), inbox.weather.take())
+        };
+        let t = unix_now();
+        if let Some(result) = cal {
+            self.agenda_busy = false;
+            match result {
+                Some(text) => {
+                    self.agenda_events = agenda::parse(&text, win::local_utc_offset());
+                    self.agenda_ok = Some(t);
+                    self.agenda_failed = false;
+                }
+                None => self.agenda_failed = true,
+            }
+            let retry = if self.agenda_failed { 5 * 60 } else { 30 * 60 };
+            self.agenda_refresh_at = self.cfg.agenda_peek.then(|| now + Duration::from_secs(retry));
+            self.agenda_rows_min = u64::MAX;
+            self.update_agenda_alert(now);
+            self.dirty = true;
+        }
+        if let Some(result) = wx {
+            self.weather_busy = false;
+            let mut next = weather::RETRY_SECS;
+            if let Some(w) = result {
+                self.weather_ok = Some(t);
+                let offset = win::local_utc_offset();
+                if self.cfg.weather_peek && weather::peek_due(self.weather_peek_day, t, offset) {
+                    let (l1, l2) = weather::peek_lines(&w);
+                    let kind = PeekKind::Weather(weather::describe(w.code).1);
+                    if self.start_peek(PeekInfo::new(kind, l1, l2), PEEK_MS, now) {
+                        self.weather_peek_day = Some(weather::day_of(t, offset));
+                    }
+                }
+                next = weather::secs_to_next_day(t, offset) + 60;
+                self.weather = Some(w);
+            }
+            self.weather_refresh_at = self.cfg.weather_peek.then(|| now + Duration::from_secs(next));
+            self.dirty = true;
+        }
+    }
+
+    /// Announces the next event once its lead time has begun and arms the wake-up for the one after.
+    fn update_agenda_alert(&mut self, now: Instant) {
+        self.agenda_alert_at = None;
+        if !self.cfg.agenda_peek || self.agenda_events.is_empty() {
+            return;
+        }
+        let t = unix_now() as i64;
+        self.agenda_alerted.retain(|&s| s > t - 86_400);
+        let upcoming = agenda::upcoming(&self.agenda_events, t, win::local_utc_offset(), 2, 12);
+        let lead = self.cfg.agenda_lead_min as i64 * 60;
+        let Some(alert) = agenda::pending_alert(&upcoming, t, lead, &self.agenda_alerted) else { return };
+        if alert.at > t {
+            self.agenda_alert_at = Some(now + Duration::from_secs((alert.at - t) as u64));
+            return;
+        }
+        if self.expanded || self.lau_open {
+            self.agenda_alert_at = Some(now + Duration::from_secs(5)); // try again when it has closed
+            return;
+        }
+        let mut detail = agenda::starts_in(alert.occ.start, t);
+        if !alert.occ.location.is_empty() {
+            detail.push_str(" \u{b7} ");
+            detail.push_str(&alert.occ.location);
+        }
+        self.start_peek(PeekInfo::new(PeekKind::Agenda, alert.occ.title.clone(), detail), 6000, now);
+        self.agenda_alerted.push(alert.occ.start);
+        self.update_agenda_alert(now);
+    }
+
+    /// Rows for the Agenda tab, recomputed once a minute while it is showing.
+    fn agenda_rows_now(&mut self) {
+        let t = unix_now();
+        if self.agenda_rows_min == t / 60 {
+            return;
+        }
+        self.agenda_rows_min = t / 60;
+        let offset = win::local_utc_offset();
+        self.agenda_rows = agenda::upcoming(&self.agenda_events, t as i64, offset, 14, 5)
+            .into_iter()
+            .map(|o| ui::AgendaRow {
+                when: agenda::when_label(&o, t as i64, offset),
+                running: !o.all_day && o.start <= t as i64 && o.end > t as i64,
+                title: o.title,
+            })
+            .collect();
     }
 
     /// Re-reads the downloads folder (a change notification, or the periodic rescan while a
@@ -924,6 +1106,18 @@ impl App {
         }
         if self.dl_next.is_some_and(|t| now >= t) {
             self.on_downloads(now);
+        }
+        if self.agenda_alert_at.is_some_and(|t| now >= t) {
+            self.update_agenda_alert(now);
+        }
+        if self.agenda_refresh_at.is_some_and(|t| now >= t) {
+            self.agenda_refresh_at = None;
+            self.ensure_agenda(0);
+        }
+        if self.weather_refresh_at.is_some_and(|t| now >= t) {
+            self.weather_refresh_at = None;
+            self.weather_ok = None; // a new day: take a fresh reading
+            self.ensure_weather();
         }
         if let Some(t) = self.press_until {
             if now >= t {
@@ -1228,6 +1422,9 @@ impl App {
         if let Some(t) = self.dl_next {
             consider(t);
         }
+        for t in [self.agenda_alert_at, self.agenda_refresh_at, self.weather_refresh_at].into_iter().flatten() {
+            consider(t);
+        }
         if let Some(t) = self.lau_query_due {
             consider(t);
         }
@@ -1304,6 +1501,7 @@ impl App {
                 Ev::Privacy => self.on_privacy(now),
                 Ev::Download => self.on_downloads(now),
                 Ev::Wifi => self.on_wifi(now),
+                Ev::Agenda => self.on_agenda_data(now),
                 Ev::Bluetooth => self.on_bluetooth(now),
                 Ev::DragEnter => self.on_drag_enter(),
                 Ev::DragLeave => {
@@ -1862,6 +2060,13 @@ impl App {
 
     /// Make the running app match `self.cfg`; `old` is what was in effect before.
     fn apply_config(&mut self, old: &Config) {
+        if self.cfg.weather_units != old.weather_units {
+            self.weather = None;
+            self.weather_ok = None;
+        }
+        if self.cfg.agenda_peek && !old.agenda_peek {
+            self.update_agenda_alert(Instant::now());
+        }
         let c = &self.cfg;
         self.clip.set_cap(c.history_size);
         self.clip.set_budget(c.image_budget_mb as usize * 1024 * 1024);
@@ -2537,6 +2742,9 @@ impl App {
 
     // --------------------------------------------------------------- render
     fn render(&mut self, now: Instant) {
+        if self.expanded && self.tab == Tab::Agenda {
+            self.agenda_rows_now();
+        }
         let press = self.press_s.pos;
         let w = (self.sw.pos * (1.0 - 0.012 * press)).max(40.0);
         let h = (self.sh.pos * (1.0 - 0.020 * press)).max(20.0);
@@ -2594,6 +2802,16 @@ impl App {
             task_input: &self.task_input,
             task_active: self.task_active,
             utc_offset: if self.expanded && self.tab == Tab::Tasks { win::local_utc_offset() } else { 0 },
+            agenda_rows: &self.agenda_rows,
+            agenda_state: if agenda::source_of(&self.cfg.agenda_source) == agenda::Source::None {
+                ui::AgendaState::NoSource
+            } else if self.agenda_ok.is_none() {
+                if self.agenda_failed { ui::AgendaState::Failed } else { ui::AgendaState::Loading }
+            } else {
+                ui::AgendaState::Ready
+            },
+            weather: self.weather.as_ref(),
+            weather_configured: self.cfg.weather_lat.is_some() && self.cfg.weather_lon.is_some(),
             launcher: (self.lau_tall && lau_mix > 0.001).then_some(LauncherScene { state: &self.launcher, mix: lau_mix }),
         };
         self.marquee = ui::draw(&mut self.cv, &scene);

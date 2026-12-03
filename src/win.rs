@@ -2,7 +2,9 @@
 //! thread-local event queue the window procedure feeds, the tray icon / menu and autostart.
 
 use crate::ffi::*;
+use crate::agenda;
 use crate::convert;
+use crate::weather;
 use crate::launcher::{self, Hotkey};
 use crate::layout::{WIN_H, WIN_W};
 use std::cell::RefCell;
@@ -28,6 +30,8 @@ pub const WM_APP_LAUNCH: u32 = WM_APP + 8;
 pub const WM_APP_DOWNLOAD: u32 = WM_APP + 9;
 /// The default network connection changed, or a latency probe finished.
 pub const WM_APP_WIFI: u32 = WM_APP + 10;
+/// A calendar or weather fetch finished.
+pub const WM_APP_AGENDA: u32 = WM_APP + 11;
 pub const TIMER_ID: usize = 1;
 const HOTKEY_ID: i32 = 1;
 const LAUNCHER_HOTKEY_ID: i32 = 2;
@@ -72,6 +76,8 @@ pub enum Ev {
     Download,
     /// The network connection changed or a latency probe finished.
     Wifi,
+    /// A calendar or weather fetch finished.
+    Agenda,
     /// A character typed while the clipboard search box has focus.
     Char(char),
     /// A control key relevant to text entry: VK_BACK, VK_ESCAPE or VK_RETURN.
@@ -838,6 +844,10 @@ unsafe extern "system" fn wndproc(hwnd: HANDLE, msg: u32, wp: usize, lp: isize) 
             push(Ev::Wifi);
             0
         }
+        WM_APP_AGENDA => {
+            push(Ev::Agenda);
+            0
+        }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             push(Ev::DisplayChange);
             0
@@ -1117,6 +1127,11 @@ impl Drop for Inet {
 /// GET `https://host/path` through the system's proxy settings. `None` on any failure, a status
 /// other than 200, or a body over `HTTP_MAX_BODY`.
 fn https_get(host: &str, path: &str) -> Option<Vec<u8>> {
+    https_get_max(host, path, HTTP_MAX_BODY)
+}
+
+/// `https_get` with a different body size limit.
+fn https_get_max(host: &str, path: &str, max_body: usize) -> Option<Vec<u8>> {
     unsafe {
         let session = Inet::new(WinHttpOpen(wide("NotchIsland").as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0))?;
         WinHttpSetTimeouts(session.0, 3000, 4000, 4000, 6000);
@@ -1157,7 +1172,7 @@ fn https_get(host: &str, path: &str) -> Option<Vec<u8>> {
                 return Some(body);
             }
             body.extend_from_slice(&chunk[..got as usize]);
-            if body.len() > HTTP_MAX_BODY {
+            if body.len() > max_body {
                 return None;
             }
         }
@@ -1181,6 +1196,30 @@ pub fn spawn_rates_fetch(hwnd: HANDLE, shared: Arc<Mutex<launcher::Shared>>, cac
         };
         shared.lock().unwrap_or_else(|e| e.into_inner()).rates = Some(reply);
         unsafe { PostMessageW(hwnd, WM_APP_LAUNCH, 0, 0) };
+    });
+}
+
+/// Read the calendar from disk or HTTPS on a short-lived thread and tell the UI thread.
+pub fn spawn_agenda_fetch(hwnd: HANDLE, inbox: Arc<Mutex<agenda::Inbox>>, source: agenda::Source) {
+    let _ = std::thread::Builder::new().name("agenda-fetch".into()).stack_size(256 * 1024).spawn(move || {
+        let bytes = match &source {
+            agenda::Source::File(p) => std::fs::read(p).ok().filter(|b| b.len() <= agenda::MAX_BYTES),
+            agenda::Source::Https { host, path } => https_get_max(host, path, agenda::MAX_BYTES),
+            agenda::Source::None => None,
+        };
+        let text = bytes.map(|b| String::from_utf8_lossy(&b).into_owned());
+        inbox.lock().unwrap_or_else(|e| e.into_inner()).agenda = Some(text);
+        unsafe { PostMessageW(hwnd, WM_APP_AGENDA, 0, 0) };
+    });
+}
+
+/// Fetch the current weather on a short-lived thread and tell the UI thread.
+pub fn spawn_weather_fetch(hwnd: HANDLE, inbox: Arc<Mutex<agenda::Inbox>>, lat: f32, lon: f32, units: weather::Units) {
+    let _ = std::thread::Builder::new().name("weather-fetch".into()).stack_size(256 * 1024).spawn(move || {
+        let reading = https_get(weather::HOST, &weather::request_path(lat, lon, units))
+            .and_then(|b| weather::parse(&String::from_utf8_lossy(&b), units));
+        inbox.lock().unwrap_or_else(|e| e.into_inner()).weather = Some(reading);
+        unsafe { PostMessageW(hwnd, WM_APP_AGENDA, 0, 0) };
     });
 }
 

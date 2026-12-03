@@ -3,6 +3,7 @@
 
 use crate::launcher::{parse_shortcut, Hotkey, Shortcut, MAX_USER_SHORTCUTS};
 use crate::layout::{Style, Tab};
+use crate::weather::Units;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +198,19 @@ pub struct Config {
     pub game_items: u16,
     /// Host pinged once a second while the game bar shows ping.
     pub ping_host: String,
+    /// Calendar to show on the Agenda tab: a path to an .ics file or an https:// (or webcal://)
+    /// address. Empty = no agenda.
+    pub agenda_source: String,
+    /// Peek shortly before an event starts.
+    pub agenda_peek: bool,
+    /// How many minutes before an event the peek appears.
+    pub agenda_lead_min: u32,
+    /// Position for the weather card and peek; both must be set.
+    pub weather_lat: Option<f32>,
+    pub weather_lon: Option<f32>,
+    pub weather_units: Units,
+    /// Peek with today's weather once per day.
+    pub weather_peek: bool,
     /// Peek with a level bar when the master volume changes.
     pub volume_peek: bool,
     /// Peek with a level bar when the (laptop) screen brightness changes.
@@ -260,6 +274,13 @@ impl Default for Config {
             net_speed: true,
             game_items: gb::DEFAULT,
             ping_host: "1.1.1.1".into(),
+            agenda_source: String::new(),
+            agenda_peek: true,
+            agenda_lead_min: 10,
+            weather_lat: None,
+            weather_lon: None,
+            weather_units: Units::Celsius,
+            weather_peek: true,
             volume_peek: true,
             brightness_peek: true,
             lock_peek: true,
@@ -423,6 +444,19 @@ pub fn parse(text: &str) -> Config {
                 }
             }
             "gamebar_items" => c.game_items = gb::parse(v),
+            "agenda_source" if v.len() <= 512 => c.agenda_source = v.to_string(),
+            "agenda_peek" => c.agenda_peek = truthy(v),
+            "agenda_lead_min" => c.agenda_lead_min = v.parse::<u32>().unwrap_or(c.agenda_lead_min).clamp(1, 120),
+            "weather_lat" => c.weather_lat = v.parse::<f32>().ok().filter(|x| (-90.0..=90.0).contains(x)),
+            "weather_lon" => c.weather_lon = v.parse::<f32>().ok().filter(|x| (-180.0..=180.0).contains(x)),
+            "weather_units" => {
+                c.weather_units = if v.eq_ignore_ascii_case("f") || v.eq_ignore_ascii_case("fahrenheit") {
+                    Units::Fahrenheit
+                } else {
+                    Units::Celsius
+                }
+            }
+            "weather_peek" => c.weather_peek = truthy(v),
             "ping_host" if !v.is_empty() && v.len() <= 253 && !v.contains(char::is_whitespace) => {
                 c.ping_host = v.to_string()
             }
@@ -589,6 +623,22 @@ gamebar_items = {gbitems}
 # Host for the game bar's ping readout (IPv4 address or name, e.g. your game server).
 ping_host = {pinghost}
 
+# Agenda tab: your calendar as an .ics file (C:\\Users\\you\\calendar.ics) or an https:// address
+# (a calendar's secret iCal address; webcal:// works too). Leave empty for no agenda.
+# Daily and weekly repetition is supported; other repeat rules show their first event only.
+agenda_source = {agsrc}
+
+# Peek shortly before an event starts (1/0) and how many minutes before (1-120).
+agenda_peek = {agpeek}
+agenda_lead_min = {aglead}
+
+# Weather card (Agenda tab) and peek, from Open-Meteo. Both coordinates must be set, e.g. for
+# Brussels: weather_lat = 50.85, weather_lon = 4.35. Units: c or f. The peek shows once a day (1/0).
+weather_lat = {wlat}
+weather_lon = {wlon}
+weather_units = {wunits}
+weather_peek = {wpeek}
+
 # Live upload / download speed on the System tab (1/0). Off = network counters are never opened.
 net_speed = {netspeed}
 
@@ -703,6 +753,13 @@ accent = {accent}
         accent = accent,
         gbitems = gb::render(c.game_items),
         pinghost = c.ping_host,
+        agsrc = c.agenda_source,
+        agpeek = b(c.agenda_peek),
+        aglead = c.agenda_lead_min,
+        wlat = c.weather_lat.map_or(String::new(), |v| v.to_string()),
+        wlon = c.weather_lon.map_or(String::new(), |v| v.to_string()),
+        wunits = if c.weather_units == Units::Fahrenheit { "f" } else { "c" },
+        wpeek = b(c.weather_peek),
         volpeek = b(c.volume_peek),
         brightpeek = b(c.brightness_peek),
         lockpeek = b(c.lock_peek),
@@ -803,6 +860,13 @@ mod tests {
             net_speed: false,
             game_items: gb::FPS | gb::LOW01 | gb::PING | gb::NET,
             ping_host: "eu.game.example".into(),
+            agenda_source: "C:\\Users\\me\\cal.ics".into(),
+            agenda_peek: false,
+            agenda_lead_min: 15,
+            weather_lat: Some(50.85),
+            weather_lon: Some(-4.5),
+            weather_units: Units::Fahrenheit,
+            weather_peek: false,
             volume_peek: false,
             brightness_peek: false,
             lock_peek: false,
@@ -875,6 +939,18 @@ mod tests {
         assert_eq!(gb::parse("none"), 0);
         assert_eq!(parse(&render(&Config { game_items: 0, ..Config::default() })).game_items, 0);
         assert_eq!(parse("ping_host = a b").ping_host, "1.1.1.1");
+    }
+
+    #[test]
+    fn agenda_and_weather_keys() {
+        let c = parse("weather_lat = 95\nweather_lon = x\nagenda_lead_min = 999\nweather_units = F");
+        assert_eq!((c.weather_lat, c.weather_lon), (None, None));
+        assert_eq!(c.agenda_lead_min, 120);
+        assert_eq!(c.weather_units, Units::Fahrenheit);
+        let c = parse("agenda_source = C:\\My Docs\\a b.ics\nweather_lat = 50.85\nweather_lon = 4.35");
+        assert_eq!(c.agenda_source, "C:\\My Docs\\a b.ics");
+        assert_eq!((c.weather_lat, c.weather_lon), (Some(50.85), Some(4.35)));
+        assert_eq!(parse(&render(&Config::default())).weather_lat, None);
     }
 
     #[test]

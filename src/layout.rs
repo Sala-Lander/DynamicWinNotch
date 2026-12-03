@@ -46,14 +46,24 @@ pub enum Tab {
     System,
     Timer,
     Tasks,
+    Agenda,
     Shelf,
     Settings,
 }
 
-pub const TAB_COUNT: usize = 7;
+pub const TAB_COUNT: usize = 8;
 
 impl Tab {
-    pub const ALL: [Tab; TAB_COUNT] = [Tab::Media, Tab::Clipboard, Tab::System, Tab::Timer, Tab::Tasks, Tab::Shelf, Tab::Settings];
+    pub const ALL: [Tab; TAB_COUNT] = [
+        Tab::Media,
+        Tab::Clipboard,
+        Tab::System,
+        Tab::Timer,
+        Tab::Tasks,
+        Tab::Agenda,
+        Tab::Shelf,
+        Tab::Settings,
+    ];
 
     pub fn index(self) -> usize {
         self as usize
@@ -68,6 +78,7 @@ impl Tab {
             Tab::System => "System",
             Tab::Timer => "Timer",
             Tab::Tasks => "Tasks",
+            Tab::Agenda => "Agenda",
             Tab::Shelf => "Shelf",
             Tab::Settings => "Settings",
         }
@@ -86,6 +97,7 @@ impl Tab {
             "system" | "sys" => Some(Tab::System),
             "timer" => Some(Tab::Timer),
             "tasks" | "task" | "todo" => Some(Tab::Tasks),
+            "agenda" | "calendar" => Some(Tab::Agenda),
             "shelf" => Some(Tab::Shelf),
             "settings" | "prefs" => Some(Tab::Settings),
             _ => None,
@@ -189,7 +201,7 @@ pub fn settings_ctl_right(content: Rect) -> f32 {
 
 pub fn geo(style: Style) -> Geo {
     let p = pill_rect(style, EXPANDED.0, EXPANDED.1);
-    let (tab_w, gap) = (44.0, 2.0);
+    let (tab_w, gap) = (39.0, 1.0);
     let x0 = p.x + 80.0;
     let ty = p.y + 10.0;
     let mut tabs = [Rect::default(); TAB_COUNT];
@@ -377,7 +389,7 @@ pub fn hit_test(g: &Geo, tab: Tab, x: f32, y: f32, scroll: f32, rows: usize, pag
                 }
             }
         }
-        Tab::System => {}
+        Tab::System | Tab::Agenda => {}
     }
     Hit::Body
 }
@@ -564,7 +576,7 @@ mod tests {
     #[test]
     fn all_tabs_fit_between_the_header_slot_and_the_pin() {
         let g = geo(Style::Notch);
-        assert_eq!(g.tabs.len(), 7);
+        assert_eq!(g.tabs.len(), 8);
         assert!(g.tabs[0].x > g.clear.right());
         assert!(g.tabs[TAB_COUNT - 1].right() < g.pin.x);
         for w in g.tabs.windows(2) {
@@ -572,7 +584,9 @@ mod tests {
         }
         assert_eq!(Tab::parse("shelf"), Some(Tab::Shelf));
         assert_eq!(Tab::Tasks.index(), 4);
-        assert_eq!(Tab::Shelf.index(), 5);
+        assert_eq!(Tab::Agenda.index(), 5);
+        assert_eq!(Tab::Shelf.index(), 6);
+        assert_eq!(Tab::parse("calendar"), Some(Tab::Agenda));
         assert_eq!(Tab::parse("Tasks"), Some(Tab::Tasks));
         assert_eq!(Tab::parse("todo"), Some(Tab::Tasks));
     }

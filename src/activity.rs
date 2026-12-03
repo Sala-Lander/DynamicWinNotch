@@ -218,6 +218,17 @@ pub fn wifi_lines(ev: &WifiEvent, rtt: Option<u32>) -> (String, String) {
 
 // ----------------------------------------------------------- camera / microphone
 
+/// Whether a consent-store entry says the device is open right now. Windows stamps
+/// `LastUsedTimeStart` when an app opens the device and `LastUsedTimeStop` when it closes it;
+/// while it is open Stop is either 0 or still the value of the previous session, so "open" means
+/// Start is newer than Stop.
+pub fn consent_active(start: Option<u64>, stop: Option<u64>) -> bool {
+    match (start, stop) {
+        (Some(start), Some(stop)) => start != 0 && start > stop,
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Device {
     Camera,
@@ -375,6 +386,18 @@ mod tests {
         assert_eq!(wifi_lines(&unknown, Some(9)).1, "Connected · 9 ms");
         let d = WifiEvent::Disconnected { ssid: "Home".into() };
         assert_eq!(wifi_lines(&d, None), ("Wi-Fi disconnected".to_string(), "Home".to_string()));
+    }
+
+    #[test]
+    fn consent_in_use_rules() {
+        let t = 133_000_000_000_000_000u64;
+        assert!(consent_active(Some(t), Some(0)), "Stop cleared while open");
+        assert!(consent_active(Some(t + 5), Some(t)), "Stop left over from the previous session");
+        assert!(!consent_active(Some(t), Some(t + 1)), "closed");
+        assert!(!consent_active(Some(t), Some(t)));
+        assert!(!consent_active(Some(0), Some(0)));
+        assert!(!consent_active(Some(t), None));
+        assert!(!consent_active(None, None));
     }
 
     #[test]

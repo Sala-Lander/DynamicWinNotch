@@ -6,6 +6,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod activity;
+mod agenda;
 mod app;
 mod clip;
 mod config;
@@ -34,6 +35,7 @@ mod ui;
 mod usage;
 mod util;
 mod walk;
+mod weather;
 mod win;
 
 use app::{App, Next};
