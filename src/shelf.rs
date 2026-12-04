@@ -547,7 +547,7 @@ mod tests {
         assert!(tile_rect(c, 1, 1.0).x == c.x);
         assert!(t0.bottom() <= c.bottom());
         assert_eq!(max_scroll(3), 0.0);
-        assert_eq!(max_scroll(8), 3.0);
+        assert_eq!(max_scroll(8), 5.0); // 8 tiles - VISIBLE_TILES (3)
         let x = x_rect(t0);
         assert!(x.x >= t0.x && x.right() <= t0.right() && x.y >= t0.y);
     }

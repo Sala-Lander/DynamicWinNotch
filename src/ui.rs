@@ -79,7 +79,7 @@ pub enum AgendaState {
     Ready,
 }
 
-/// What the Agenda tab shows: the two-week list, the month planner or one day of it.
+/// What the Agenda tab shows: the upcoming list (`agenda_days` ahead), the month planner or one day of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgendaView {
     #[default]
@@ -1229,7 +1229,9 @@ fn page_agenda(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
             draw_connect(cv, sc, Rect::new(r.x + ox, r.y, r.w, r.h), "Reconnect Google", a);
         }
         AgendaState::Failed => msg(cv, "Couldn't read the calendar", "Check the address in agenda_source (config.ini)"),
-        AgendaState::Ready if sc.agenda_rows.is_empty() => msg(cv, "Nothing coming up", "The next two weeks are clear"),
+        AgendaState::Ready if sc.agenda_rows.is_empty() => {
+            msg(cv, "Nothing coming up", &format!("The next {} days are clear", sc.cfg.agenda_days))
+        }
         AgendaState::Ready => {
             let (day_w, time_w) = (62.0, 44.0);
             let tx = x0 + day_w + time_w + 8.0;
@@ -1298,7 +1300,7 @@ fn page_month(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
         cv.fill_rrect(r, 8.0, white((if hov { 0.18 } else { 0.07 }) * a));
         cv.text_centered(label, r.cx(), r.cy() + 4.0, 12.0, Weight::Semibold, WHITE, 0.75 * a);
     }
-    for (i, day) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
+    for (i, day) in agenda::weekday_letters(sc.cfg.week_start).iter().enumerate() {
         let cell = g.cells[i];
         cv.text_centered(day, cell.cx() + ox, c.y + 24.0, 8.0, Weight::Semibold, WHITE, 0.32 * a);
     }

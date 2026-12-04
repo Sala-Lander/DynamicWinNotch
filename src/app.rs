@@ -22,6 +22,7 @@ use crate::layout::{
 };
 use crate::convert::{self, RateStatus, RatesReply};
 use crate::{agenda, weather};
+use crate::google;
 use crate::activity::{self, Device, Downloads, Link, Wifi, WifiEvent};
 use crate::devices::{self, BtEvent, InUse};
 use crate::media::{self, Cmd, MediaView, Msg, Shared};
@@ -1004,7 +1005,7 @@ impl App {
             self.win.hwnd,
             self.inbox.clone(),
             source,
-            (self.cfg.google_client_id.clone(), self.cfg.google_client_secret.clone()),
+            google::credentials(&self.cfg.google_client_id, &self.cfg.google_client_secret).unwrap_or_default(),
         );
     }
 
@@ -1062,16 +1063,11 @@ impl App {
         if self.setup.is_some() || self.game_bar {
             return;
         }
-        let ready = !self.cfg.google_client_id.is_empty() && !self.cfg.google_client_secret.is_empty();
+        let creds = google::credentials(&self.cfg.google_client_id, &self.cfg.google_client_secret);
         let mut s = Setup::at(setup::Step::Google);
-        if ready {
+        if let Some((id, secret)) = creds {
             s.sign = setup::SignState::Waiting;
-            win::spawn_google_signin(
-                self.win.hwnd,
-                self.setup_inbox.clone(),
-                self.cfg.google_client_id.clone(),
-                self.cfg.google_client_secret.clone(),
-            );
+            win::spawn_google_signin(self.win.hwnd, self.setup_inbox.clone(), id, secret);
         }
         self.setup = Some(s);
         self.setup_hover = None;
@@ -1158,7 +1154,8 @@ impl App {
         self.agenda_view_min = t / 60;
         let offset = win::local_utc_offset();
         self.agenda_month_title = agenda::month_title(self.agenda_year, self.agenda_month);
-        self.agenda_cells = agenda::month_grid(&self.agenda_events, self.agenda_year, self.agenda_month, t as i64, offset);
+        self.agenda_cells =
+            agenda::month_grid(&self.agenda_events, self.agenda_year, self.agenda_month, t as i64, offset, self.cfg.week_start);
         if self.agenda_view == ui::AgendaView::List {
             return;
         }
@@ -1180,7 +1177,7 @@ impl App {
         for o in occs.into_iter().take(4) {
             self.agenda_day_rows.push(ui::AgendaRow {
                 day: String::new(),
-                time: agenda::time_label(&o, t as i64, offset),
+                time: agenda::time_label(&o, t as i64, offset, self.cfg.clock_24h),
                 running: !o.all_day && o.start <= t as i64 && o.end > t as i64,
                 title: o.title,
             });
@@ -1272,7 +1269,7 @@ impl App {
         self.agenda_rows_min = t / 60;
         let offset = win::local_utc_offset();
         let mut last_day = String::new();
-        self.agenda_rows = agenda::upcoming(&self.agenda_events, t as i64, offset, 14, 5)
+        self.agenda_rows = agenda::upcoming(&self.agenda_events, t as i64, offset, self.cfg.agenda_days as i64, 5)
             .into_iter()
             .map(|o| {
                 let day = agenda::day_label(&o, t as i64, offset);
@@ -1280,7 +1277,7 @@ impl App {
                 last_day = day;
                 ui::AgendaRow {
                     day: shown,
-                    time: agenda::time_label(&o, t as i64, offset),
+                    time: agenda::time_label(&o, t as i64, offset, self.cfg.clock_24h),
                     running: !o.all_day && o.start <= t as i64 && o.end > t as i64,
                     title: o.title,
                 }
@@ -2691,6 +2688,10 @@ impl App {
         if self.cfg.agenda_peek && !old.agenda_peek {
             self.update_agenda_alert(Instant::now());
         }
+        if self.cfg.agenda_days != old.agenda_days || self.cfg.clock_24h != old.clock_24h || self.cfg.week_start != old.week_start {
+            self.agenda_rows_min = u64::MAX;
+            self.agenda_view_min = u64::MAX;
+        }
         let c = &self.cfg;
         self.clip.set_cap(c.history_size);
         self.clip.set_budget(c.image_budget_mb as usize * 1024 * 1024);
@@ -2873,12 +2874,11 @@ impl App {
             Some(Effect::Location) => devices::spawn_location(self.win.hwnd, self.setup_inbox.clone()),
             Some(Effect::PasteClientId) => self.paste_client(true, &old),
             Some(Effect::PasteClientSecret) => self.paste_client(false, &old),
-            Some(Effect::SignIn) => win::spawn_google_signin(
-                self.win.hwnd,
-                self.setup_inbox.clone(),
-                self.cfg.google_client_id.clone(),
-                self.cfg.google_client_secret.clone(),
-            ),
+            Some(Effect::SignIn) => {
+                if let Some((id, secret)) = google::credentials(&self.cfg.google_client_id, &self.cfg.google_client_secret) {
+                    win::spawn_google_signin(self.win.hwnd, self.setup_inbox.clone(), id, secret);
+                }
+            }
             Some(Effect::Finish) => {
                 self.setup = None;
                 self.setup_hover = None;
@@ -3552,7 +3552,7 @@ impl App {
             agenda_day_title: &self.agenda_day_title,
             agenda_day_rows: &self.agenda_day_rows,
             agenda_day_more: self.agenda_day_more,
-            agenda_creds: !self.cfg.google_client_id.is_empty() && !self.cfg.google_client_secret.is_empty(),
+            agenda_creds: google::credentials(&self.cfg.google_client_id, &self.cfg.google_client_secret).is_some(),
             agenda_can_connect: self.agenda_can_connect(),
             weather: self.weather.as_ref(),
             weather_configured: self.cfg.weather_lat.is_some() && self.cfg.weather_lon.is_some(),

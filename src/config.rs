@@ -1,6 +1,7 @@
 //! Tiny `key = value` config file: `%APPDATA%\NotchIsland\config.ini`.
 //! Missing file or unknown keys are fine; every value is clamped to a sane range.
 
+use crate::agenda::WeekStart;
 use crate::launcher::{parse_shortcut, Hotkey, Shortcut, MAX_USER_SHORTCUTS};
 use crate::layout::{Style, Tab};
 use crate::weather::Units;
@@ -205,6 +206,12 @@ pub struct Config {
     pub agenda_peek: bool,
     /// How many minutes before an event the peek appears.
     pub agenda_lead_min: u32,
+    /// First column of the Agenda tab's month planner.
+    pub week_start: WeekStart,
+    /// Agenda times as a 24-hour clock (1) or 12-hour with AM/PM (0).
+    pub clock_24h: bool,
+    /// How many days ahead the Agenda tab's list view looks (7-60).
+    pub agenda_days: u32,
     /// Position for the weather card and peek; both must be set.
     pub weather_lat: Option<f32>,
     pub weather_lon: Option<f32>,
@@ -289,6 +296,9 @@ impl Default for Config {
             agenda_source: String::new(),
             agenda_peek: true,
             agenda_lead_min: 10,
+            week_start: WeekStart::Monday,
+            clock_24h: true,
+            agenda_days: 14,
             weather_lat: None,
             weather_lon: None,
             weather_units: Units::Celsius,
@@ -475,6 +485,15 @@ pub fn parse(text: &str) -> Config {
             "agenda_source" if v.len() <= 512 => c.agenda_source = v.to_string(),
             "agenda_peek" => c.agenda_peek = truthy(v),
             "agenda_lead_min" => c.agenda_lead_min = v.parse::<u32>().unwrap_or(c.agenda_lead_min).clamp(1, 120),
+            "week_start" => {
+                c.week_start = if v.eq_ignore_ascii_case("sun") || v.eq_ignore_ascii_case("sunday") {
+                    WeekStart::Sunday
+                } else {
+                    WeekStart::Monday
+                }
+            }
+            "clock_24h" => c.clock_24h = truthy(v),
+            "agenda_days" => c.agenda_days = v.parse::<u32>().unwrap_or(c.agenda_days).clamp(7, 60),
             "weather_lat" => c.weather_lat = v.parse::<f32>().ok().filter(|x| (-90.0..=90.0).contains(x)),
             "weather_lon" => c.weather_lon = v.parse::<f32>().ok().filter(|x| (-180.0..=180.0).contains(x)),
             "weather_units" => {
@@ -679,6 +698,15 @@ agenda_source = {agsrc}
 agenda_peek = {agpeek}
 agenda_lead_min = {aglead}
 
+# How many days ahead the Agenda tab's list view looks (7-60).
+agenda_days = {agdays}
+
+# First column of the Agenda tab's month planner: mon or sun.
+week_start = {weekstart}
+
+# Agenda times as a 24-hour clock (1) or 12-hour with AM/PM (0).
+clock_24h = {clock24}
+
 # Weather card (Agenda tab) and peek, from Open-Meteo. Both coordinates must be set, e.g. for
 # Brussels: weather_lat = 50.85, weather_lon = 4.35. Units: c or f. The peek shows once a day (1/0).
 weather_lat = {wlat}
@@ -826,6 +854,9 @@ accent = {accent}
         agsrc = c.agenda_source,
         agpeek = b(c.agenda_peek),
         aglead = c.agenda_lead_min,
+        agdays = c.agenda_days,
+        weekstart = if c.week_start == WeekStart::Sunday { "sun" } else { "mon" },
+        clock24 = b(c.clock_24h),
         wlat = c.weather_lat.map_or(String::new(), |v| v.to_string()),
         wlon = c.weather_lon.map_or(String::new(), |v| v.to_string()),
         wunits = if c.weather_units == Units::Fahrenheit { "f" } else { "c" },
@@ -939,6 +970,9 @@ mod tests {
             agenda_source: "C:\\Users\\me\\cal.ics".into(),
             agenda_peek: false,
             agenda_lead_min: 15,
+            week_start: WeekStart::Sunday,
+            clock_24h: false,
+            agenda_days: 30,
             weather_lat: Some(50.85),
             weather_lon: Some(-4.5),
             weather_units: Units::Fahrenheit,
@@ -1033,6 +1067,21 @@ mod tests {
         assert_eq!(c.agenda_source, "C:\\My Docs\\a b.ics");
         assert_eq!((c.weather_lat, c.weather_lon), (Some(50.85), Some(4.35)));
         assert_eq!(parse(&render(&Config::default())).weather_lat, None);
+    }
+
+    #[test]
+    fn week_start_clock_and_agenda_days() {
+        assert_eq!(Config::default().week_start, WeekStart::Monday);
+        assert_eq!(Config::default().clock_24h, true);
+        assert_eq!(Config::default().agenda_days, 14);
+        let c = parse("week_start = sun\nclock_24h = 0\nagenda_days = 400");
+        assert_eq!(c.week_start, WeekStart::Sunday);
+        assert_eq!(c.clock_24h, false);
+        assert_eq!(c.agenda_days, 60, "clamped to the 7-60 range");
+        let c = parse("week_start = Sunday\nagenda_days = 1");
+        assert_eq!(c.week_start, WeekStart::Sunday);
+        assert_eq!(c.agenda_days, 7, "clamped to the 7-60 range");
+        assert_eq!(parse("week_start = bogus").week_start, WeekStart::Monday);
     }
 
     #[test]

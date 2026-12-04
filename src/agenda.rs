@@ -464,6 +464,13 @@ pub fn upcoming(events: &[Event], now: i64, offset: i64, horizon_days: i64, limi
 
 // ------------------------------------------------------------------ month grid
 
+/// First column of the Agenda tab's month grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeekStart {
+    Monday,
+    Sunday,
+}
+
 /// One cell of the Agenda tab's month grid. `day == 0` pads the first / last week;
 /// `events` counts the occurrences that start that day.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -473,13 +480,34 @@ pub struct MonthDay {
     pub today: bool,
 }
 
-/// Six Monday-first weeks (42 cells) of `month`, with today marked and a count per day.
-pub fn month_grid(events: &[Event], year: i64, month: i64, now: i64, offset: i64) -> Vec<MonthDay> {
+/// Column `first` (a Monday-first weekday 0-6) sits in, for the chosen grid start.
+fn lead_days(first: i64, start: WeekStart) -> i64 {
+    match start {
+        WeekStart::Monday => weekday(first),
+        WeekStart::Sunday => (weekday(first) + 1).rem_euclid(7),
+    }
+}
+
+/// Single-letter weekday headers for the month grid, in the order its columns run.
+pub fn weekday_letters(start: WeekStart) -> [&'static str; 7] {
+    const MONDAY_FIRST: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
+    match start {
+        WeekStart::Monday => MONDAY_FIRST,
+        WeekStart::Sunday => {
+            let mut out = MONDAY_FIRST;
+            out.rotate_right(1);
+            out
+        }
+    }
+}
+
+/// Six weeks (42 cells) of `month`, starting on `week_start`, with today marked and a count per day.
+pub fn month_grid(events: &[Event], year: i64, month: i64, now: i64, offset: i64, week_start: WeekStart) -> Vec<MonthDay> {
     let month = month.clamp(1, 12);
     let first = days_from_civil(year, month, 1);
     let next = if month == 12 { days_from_civil(year + 1, 1, 1) } else { days_from_civil(year, month + 1, 1) };
     let len = (next - first).max(28);
-    let lead = weekday(first);
+    let lead = lead_days(first, week_start);
     let today = (now + offset).div_euclid(DAY);
     let mut out: Vec<MonthDay> = (0..42)
         .map(|i| {
@@ -532,9 +560,19 @@ pub fn date_title(days: i64) -> String {
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-fn clock(t: i64, offset: i64) -> String {
+/// "14:05" (`h24`) or "2:05 PM".
+fn clock(t: i64, offset: i64, h24: bool) -> String {
     let s = (t + offset).rem_euclid(DAY);
-    format!("{:02}:{:02}", s / 3600, s % 3600 / 60)
+    let (h, m) = (s / 3600, s % 3600 / 60);
+    if h24 {
+        format!("{h:02}:{m:02}")
+    } else {
+        let h12 = match h % 12 {
+            0 => 12,
+            x => x,
+        };
+        format!("{h12}:{m:02} {}", if h < 12 { "AM" } else { "PM" })
+    }
 }
 
 /// The day column of an agenda row: "Today", "Tomorrow", "Sat" within the week, else "14 Dec".
@@ -553,14 +591,15 @@ pub fn day_label(o: &Occurrence, now: i64, offset: i64) -> String {
     }
 }
 
-/// The time column of an agenda row: "Now" while it runs, "All day", else the start time.
-pub fn time_label(o: &Occurrence, now: i64, offset: i64) -> String {
+/// The time column of an agenda row: "Now" while it runs, "All day", else the start time
+/// (`h24` picks between a 24-hour clock and a 12-hour one with AM/PM).
+pub fn time_label(o: &Occurrence, now: i64, offset: i64, h24: bool) -> String {
     if o.all_day {
         "All day".to_string()
     } else if o.start <= now && o.end > now {
         "Now".to_string()
     } else {
-        clock(o.start, offset)
+        clock(o.start, offset, h24)
     }
 }
 
@@ -777,16 +816,34 @@ BEGIN:VEVENT\r\nSUMMARY:Soon\r\nDTSTART:20261202T150000Z\r\nEND:VEVENT\r\n");
         let now = t(2026, 12, 2, 13, 0); // Wednesday
         let o = |start: i64, all_day: bool| Occurrence { title: "x".into(), location: String::new(), start, end: start + 3600, all_day };
         let day = |x: i64, all: bool| day_label(&o(x, all), now, OFF);
-        let time = |x: i64, all: bool| time_label(&o(x, all), now, OFF);
+        let time = |x: i64, all: bool| time_label(&o(x, all), now, OFF, true);
         assert_eq!(time(t(2026, 12, 2, 12, 30), false), "Now");
         assert_eq!(time(t(2026, 12, 2, 15, 5), false), "15:05");
         assert_eq!(time(t(2026, 12, 3, 9, 0), true), "All day");
+        assert_eq!(time_label(&o(t(2026, 12, 2, 15, 5), false), now, OFF, false), "3:05 PM");
+        assert_eq!(time_label(&o(t(2026, 12, 3, 0, 5), false), now, OFF, false), "12:05 AM");
+        assert_eq!(time_label(&o(t(2026, 12, 3, 12, 5), false), now, OFF, false), "12:05 PM");
         assert_eq!(day(t(2026, 12, 2, 12, 30), false), "Today", "a running event belongs to today");
         assert_eq!(day(t(2026, 12, 2, 15, 5), false), "Today");
         assert_eq!(day(t(2026, 12, 3, 9, 0), false), "Tomorrow");
         assert_eq!(day(t(2026, 12, 5, 9, 0), false), "Sat");
         assert_eq!(day(t(2026, 12, 14, 18, 45), false), "14 Dec");
         assert_eq!(day(t(2026, 12, 25, 0, 0), true), "25 Dec");
+    }
+
+    #[test]
+    fn month_grid_week_start_shifts_the_grid() {
+        // Dec 1 2026 is a Tuesday.
+        let mon = month_grid(&[], 2026, 12, 0, 0, WeekStart::Monday);
+        let sun = month_grid(&[], 2026, 12, 0, 0, WeekStart::Sunday);
+        assert_eq!(mon.iter().position(|c| c.day == 1), Some(1), "Tue is column 1 of a Monday-first week");
+        assert_eq!(sun.iter().position(|c| c.day == 1), Some(2), "Tue is column 2 of a Sunday-first week");
+    }
+
+    #[test]
+    fn weekday_letters_rotate() {
+        assert_eq!(weekday_letters(WeekStart::Monday), ["M", "T", "W", "T", "F", "S", "S"]);
+        assert_eq!(weekday_letters(WeekStart::Sunday), ["S", "M", "T", "W", "T", "F", "S"]);
     }
 
     #[test]

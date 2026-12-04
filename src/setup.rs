@@ -3,6 +3,7 @@
 //! clipboard) in `app.rs` and `win.rs`.
 
 use crate::config::Config;
+use crate::google;
 use crate::layout::Rect;
 use crate::settings::step;
 use crate::weather::Units;
@@ -194,7 +195,7 @@ impl Setup {
             Act::PasteClientId => Some(Effect::PasteClientId),
             Act::PasteClientSecret => Some(Effect::PasteClientSecret),
             Act::SignIn => {
-                if self.sign == SignState::Waiting || c.google_client_id.is_empty() || c.google_client_secret.is_empty() {
+                if self.sign == SignState::Waiting || google::credentials(&c.google_client_id, &c.google_client_secret).is_none() {
                     return None;
                 }
                 self.sign = SignState::Waiting;
@@ -250,11 +251,15 @@ impl Setup {
                 _ => "Optional: needed for the weather".to_string(),
             }],
             Step::Google => {
-                let creds = match (c.google_client_id.is_empty(), c.google_client_secret.is_empty()) {
-                    (false, false) => "Ready: click Sign in with Google",
-                    (false, true) => "Client ID saved. Now copy the client secret, then click Paste client secret",
-                    (true, false) => "Client secret saved. Now copy the client ID, then click Paste client ID",
-                    (true, true) => "Enable Calendar API, then create an OAuth client (Desktop)",
+                let creds = if google::has_bundled_client() {
+                    "Ready: click Sign in with Google"
+                } else {
+                    match (c.google_client_id.is_empty(), c.google_client_secret.is_empty()) {
+                        (false, false) => "Ready: click Sign in with Google",
+                        (false, true) => "Client ID saved. Now copy the client secret, then click Paste client secret",
+                        (true, false) => "Client secret saved. Now copy the client ID, then click Paste client ID",
+                        (true, true) => "Enable Calendar API, then create an OAuth client (Desktop)",
+                    }
                 };
                 let sign = match &self.sign {
                     SignState::Idle if c.agenda_source == "google" => "Signed in".to_string(),
@@ -264,7 +269,7 @@ impl Setup {
                     SignState::Failed(m) => m.clone(),
                 };
                 let mut out = vec![creds.to_string()];
-                if c.google_client_id.is_empty() && c.google_client_secret.is_empty() {
+                if !google::has_bundled_client() && c.google_client_id.is_empty() && c.google_client_secret.is_empty() {
                     out.push("console.cloud.google.com > Credentials".to_string());
                 }
                 out.push(sign);
@@ -305,10 +310,15 @@ impl Setup {
                 out.push(btn(right - 42.0, c.y + 38.0, 42.0, 28.0, Act::Units(Units::Fahrenheit), "\u{b0}F", on_f, true));
             }
             Step::Google => {
-                let ready = !cfg.google_client_id.is_empty() && !cfg.google_client_secret.is_empty();
-                out.push(btn(left, c.y + 32.0, 108.0, 26.0, Act::PasteClientId, "Paste client ID", !cfg.google_client_id.is_empty(), true));
-                out.push(btn(left + 116.0, c.y + 32.0, 128.0, 26.0, Act::PasteClientSecret, "Paste client secret", !cfg.google_client_secret.is_empty(), true));
-                out.push(btn(left + 252.0, c.y + 32.0, 134.0, 26.0, Act::SignIn, "Sign in with Google", self.sign == SignState::Done, ready && self.sign != SignState::Waiting));
+                let ready = google::credentials(&cfg.google_client_id, &cfg.google_client_secret).is_some();
+                if google::has_bundled_client() {
+                    // The build already has its own OAuth client: nothing to paste.
+                    out.push(btn(left, c.y + 32.0, 160.0, 26.0, Act::SignIn, "Sign in with Google", self.sign == SignState::Done, ready && self.sign != SignState::Waiting));
+                } else {
+                    out.push(btn(left, c.y + 32.0, 108.0, 26.0, Act::PasteClientId, "Paste client ID", !cfg.google_client_id.is_empty(), true));
+                    out.push(btn(left + 116.0, c.y + 32.0, 128.0, 26.0, Act::PasteClientSecret, "Paste client secret", !cfg.google_client_secret.is_empty(), true));
+                    out.push(btn(left + 252.0, c.y + 32.0, 134.0, 26.0, Act::SignIn, "Sign in with Google", self.sign == SignState::Done, ready && self.sign != SignState::Waiting));
+                }
             }
             Step::Peeks => {
                 let w = (c.w - 2.0 * MARGIN - 16.0) / 3.0;

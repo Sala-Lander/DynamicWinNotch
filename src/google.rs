@@ -13,9 +13,35 @@ pub const TOKEN_PATH: &str = "/token";
 pub const API_HOST: &str = "www.googleapis.com";
 const SCOPE: &str = "https://www.googleapis.com/auth/calendar.readonly";
 /// How far ahead events are requested (days).
-pub const HORIZON_DAYS: i64 = 14;
+pub const HORIZON_DAYS: i64 = 100;
+/// How far back events are requested (days), so a multi-day event that started earlier still
+/// comes back as "running" instead of being missed by the API's own `timeMin` filter.
+pub const PAST_DAYS: i64 = 35;
 /// Access tokens are renewed this many seconds before they expire.
 pub const TOKEN_MARGIN_SECS: u64 = 60;
+
+/// The OAuth client baked into this build, if any (see README: build with
+/// `NOTCH_GOOGLE_CLIENT_ID` / `NOTCH_GOOGLE_CLIENT_SECRET` set). Lets the setup wizard offer a
+/// plain "Sign in with Google" with no Google Cloud project of your own.
+const BUNDLED_ID: Option<&str> = option_env!("NOTCH_GOOGLE_CLIENT_ID");
+const BUNDLED_SECRET: Option<&str> = option_env!("NOTCH_GOOGLE_CLIENT_SECRET");
+
+/// The OAuth client to sign in with: the one saved in `config.ini` if both parts are set, else
+/// the one baked into this build, else `None` (nothing to sign in with yet).
+pub fn credentials(cfg_id: &str, cfg_secret: &str) -> Option<(String, String)> {
+    if !cfg_id.is_empty() && !cfg_secret.is_empty() {
+        return Some((cfg_id.to_string(), cfg_secret.to_string()));
+    }
+    match (BUNDLED_ID, BUNDLED_SECRET) {
+        (Some(id), Some(secret)) if !id.is_empty() && !secret.is_empty() => Some((id.to_string(), secret.to_string())),
+        _ => None,
+    }
+}
+
+/// Whether this build has its own bundled OAuth client (no Google Cloud project needed).
+pub fn has_bundled_client() -> bool {
+    matches!((BUNDLED_ID, BUNDLED_SECRET), (Some(id), Some(secret)) if !id.is_empty() && !secret.is_empty())
+}
 
 /// Percent-encoding for query values and form bodies (RFC 3986 unreserved characters stay).
 pub fn encode(s: &str) -> String {
@@ -179,11 +205,12 @@ pub fn rfc3339_utc(t: i64) -> String {
 }
 
 /// Request path for the primary calendar: single events (repeats already expanded), soonest first.
+/// `timeMin` reaches `PAST_DAYS` back so an already-running multi-day event is still returned.
 pub fn events_path(now: i64) -> String {
     format!(
         "/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=60\
 &timeMin={}&timeMax={}&fields={}",
-        encode(&rfc3339_utc(now)),
+        encode(&rfc3339_utc(now - PAST_DAYS * 86_400)),
         encode(&rfc3339_utc(now + HORIZON_DAYS * 86_400)),
         encode("items(summary,location,status,start,end)"),
     )
@@ -292,9 +319,19 @@ mod tests {
     #[test]
     fn events_path_window() {
         let p = events_path(0);
-        assert!(p.contains("timeMin=1970-01-01T00%3A00%3A00Z"));
-        assert!(p.contains("timeMax=1970-01-15T00%3A00%3A00Z"));
+        assert!(p.contains("timeMin=1969-11-27T00%3A00%3A00Z"));
+        assert!(p.contains("timeMax=1970-04-11T00%3A00%3A00Z"));
         assert!(p.starts_with("/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime"));
+    }
+
+    #[test]
+    fn credentials_prefer_config_then_bundled_then_none() {
+        // No bundled client in test builds (NOTCH_GOOGLE_CLIENT_ID is unset), so only the
+        // config-supplied pair resolves here; the bundled fallback is covered by `has_bundled_client`.
+        assert_eq!(credentials("id", "secret"), Some(("id".to_string(), "secret".to_string())));
+        assert_eq!(credentials("id", ""), None);
+        assert_eq!(credentials("", "secret"), None);
+        assert_eq!(credentials("", ""), BUNDLED_ID.zip(BUNDLED_SECRET).map(|(i, s)| (i.to_string(), s.to_string())));
     }
 
     #[test]

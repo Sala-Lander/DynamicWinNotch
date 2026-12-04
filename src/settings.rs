@@ -6,6 +6,7 @@
 //! The tab has two levels: a home page with one card per category, and a category page that
 //! shows that category's rows (a list, or for Peeks a grid of switches).
 
+use crate::agenda::WeekStart;
 use crate::config::{
     gb, sev, AlarmRepeat, AlarmTone, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode, SoundPack,
 };
@@ -43,6 +44,9 @@ pub enum Id {
     AgendaPeek,
     WeatherPeek,
     AgendaLead,
+    AgendaDays,
+    WeekStart,
+    Clock24h,
     WeatherUnits,
     UiScale,
     TextScale,
@@ -100,7 +104,7 @@ pub struct Row {
     pub ctl: Ctl,
 }
 
-pub const ROWS: [Row; 47] = [
+pub const ROWS: [Row; 50] = [
     Row { id: Id::ExpandOn, label: "Expand on", ctl: Ctl::Seg(&["Hover", "Click"]) },
     Row { id: Id::Style, label: "Style", ctl: Ctl::Seg(&["Notch", "Island"]) },
     Row { id: Id::Accent, label: "Accent colour", ctl: Ctl::Swatch },
@@ -127,6 +131,9 @@ pub const ROWS: [Row; 47] = [
     Row { id: Id::HoverDelay, label: "Hover delay", ctl: Ctl::Step },
     Row { id: Id::AgendaPeek, label: "Agenda peek", ctl: Ctl::Toggle },
     Row { id: Id::AgendaLead, label: "Agenda lead time", ctl: Ctl::Step },
+    Row { id: Id::AgendaDays, label: "Agenda range", ctl: Ctl::Step },
+    Row { id: Id::WeekStart, label: "Week starts on", ctl: Ctl::Seg(&["Mon", "Sun"]) },
+    Row { id: Id::Clock24h, label: "Clock", ctl: Ctl::Seg(&["12 h", "24 h"]) },
     Row { id: Id::WeatherPeek, label: "Weather peek", ctl: Ctl::Toggle },
     Row { id: Id::WeatherUnits, label: "Temperature", ctl: Ctl::Seg(&["\u{b0}C", "\u{b0}F"]) },
     Row { id: Id::UiScale, label: "Island size", ctl: Ctl::Step },
@@ -245,6 +252,9 @@ pub fn rows_of(cat: Cat, c: &Config) -> RowList {
             Id::Fps,
             Id::AgendaPeek,
             Id::AgendaLead,
+            Id::AgendaDays,
+            Id::WeekStart,
+            Id::Clock24h,
             Id::WeatherPeek,
             Id::WeatherUnits,
             Id::Autostart,
@@ -558,6 +568,8 @@ pub fn seg_selected(id: Id, c: &Config) -> Option<usize> {
         Id::Style => Some((c.style == Style::Island) as usize),
         Id::Fps => FPS_STEPS.iter().position(|&f| f == c.fps_cap),
         Id::WeatherUnits => Some((c.weather_units == Units::Fahrenheit) as usize),
+        Id::WeekStart => Some((c.week_start == WeekStart::Sunday) as usize),
+        Id::Clock24h => Some(c.clock_24h as usize),
         Id::FullscreenMode => Some((c.fullscreen_mode == FullscreenMode::GameBar) as usize),
         Id::Dnd => Some(match c.dnd {
             Dnd::Off => 0,
@@ -667,6 +679,7 @@ pub fn step_text(id: Id, c: &Config) -> String {
         Id::SoundVolume => format!("{}%", c.sound_volume),
         Id::UiScale => format!("{}%", c.ui_scale),
         Id::AgendaLead => format!("{} min", c.agenda_lead_min),
+        Id::AgendaDays => format!("{} days", c.agenda_days),
         Id::TextScale => format!("{}%", c.text_scale),
         _ => String::new(),
     }
@@ -757,6 +770,12 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
             c.agenda_lead_min = step(c.agenda_lead_min as i64, d, 5, 5, 120) as u32;
         }
         Id::WeatherUnits => c.weather_units = if sub == 1 { Units::Fahrenheit } else { Units::Celsius },
+        Id::AgendaDays => {
+            let d = if sub == 0 { -1 } else { 1 };
+            c.agenda_days = step(c.agenda_days as i64, d, 7, 7, 60) as u32;
+        }
+        Id::WeekStart => c.week_start = if sub == 1 { WeekStart::Sunday } else { WeekStart::Monday },
+        Id::Clock24h => c.clock_24h = sub == 1,
         Id::UiScale => {
             let d = if sub == 0 { -1 } else { 1 };
             c.ui_scale = step(c.ui_scale as i64, d, 5, 80, 150) as u32;
@@ -887,7 +906,7 @@ mod tests {
         // Focus (game bar on), General, Sounds and Data scroll; Look and the Peeks grid fit exactly.
         assert_eq!(Page::new(Some(Cat::Look), &c).max_scroll(), 2.0);
         assert_eq!(Page::new(Some(Cat::Data), &c).max_scroll(), 4.0);
-        assert_eq!(Page::new(Some(Cat::General), &c).max_scroll(), 5.0);
+        assert_eq!(Page::new(Some(Cat::General), &c).max_scroll(), 8.0); // +3 rows: agenda range, week start, clock
         assert_eq!(Page::new(Some(Cat::Peeks), &c).max_scroll(), 0.0);
         assert_eq!(Page::new(None, &c).max_scroll(), 0.0);
         c.sounds = true;
