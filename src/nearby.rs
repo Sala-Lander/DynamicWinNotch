@@ -338,19 +338,27 @@ fn parse_device(bytes: &[u8], from: IpAddr, now: u64) -> Option<Device> {
 
 // -------------------------------------------------------------------------- discovery
 
-/// Discover peers, receive transfers and announce this app for the rest of the process's life.
-/// Posts `WM_APP_NEARBY` when the device list, an incoming transfer or the received queue changes.
-pub fn spawn(hwnd: HANDLE, shared: Arc<Mutex<Shared>>, pin: String, folder: String) {
+/// Starts the TCP listener that accepts incoming transfers; announcements pick up `download: true`
+/// on their own (`LISTENING`, set inside `receive`). Split out of `spawn` so a build that starts
+/// discovery with `receive: false` (nothing is accepted, no listening socket) can still turn
+/// receiving on later, e.g. when the "Accept incoming files" setting is switched on mid-session.
+pub fn start_receiving(hwnd: HANDLE, shared: Arc<Mutex<Shared>>) {
+    let _ = std::thread::Builder::new().name("nearby-rx".into()).stack_size(256 * 1024).spawn(move || {
+        receive(hwnd, shared);
+    });
+}
+
+/// Discover peers and announce this app for the rest of the process's life; `receive` additionally
+/// starts the TCP listener that accepts incoming transfers (see `start_receiving`). Posts
+/// `WM_APP_NEARBY` when the device list, an incoming transfer or the received queue changes.
+pub fn spawn(hwnd: HANDLE, shared: Arc<Mutex<Shared>>, pin: String, folder: String, receive: bool) {
     {
         let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
         g.pin = pin.clone();
         g.folder = folder.clone();
     }
-    {
-        let rx = shared.clone();
-        let _ = std::thread::Builder::new().name("nearby-rx".into()).stack_size(256 * 1024).spawn(move || {
-            receive(hwnd, rx);
-        });
+    if receive {
+        start_receiving(hwnd, shared.clone());
     }
     let _ = std::thread::Builder::new().name("nearby".into()).stack_size(256 * 1024).spawn(move || {
         let tx = UdpSocket::bind(("0.0.0.0", 0)).ok();
@@ -1282,9 +1290,9 @@ fn upload<S: Read + Write>(
         let before: u64 = sess.files.values().filter(|f| f.done).map(|f| f.size).sum();
         (sess.from.clone(), sess.dir.clone(), slot.clone(), total, before)
     };
-    if req.len as u64 != slot.size {
-        return respond(s, 400, "{\"message\":\"Size mismatch\"}");
-    }
+    // Phones sometimes announce a size that differs from the bytes they send (a cloud-backed or
+    // just-edited photo). The length that actually arrives is what gets saved and counted.
+    let slot = Slot { size: req.len as u64, ..slot };
     let mut parts: Vec<&str> = slot.name.split('/').collect();
     let file_name = parts.pop().unwrap_or("file").to_string();
     let mut dest = dir.clone();

@@ -223,6 +223,10 @@ pub struct Config {
     /// OAuth client of the Google Cloud project used for the live Google calendar.
     pub google_client_id: String,
     pub google_client_secret: String,
+    /// Comma-separated calendar IDs to read; empty means only the account's own calendar (`primary`).
+    pub google_calendars: String,
+    /// The calendars the account has, as `(id, name)`, from the last read (see the Data page).
+    pub google_calendar_list: Vec<(String, String)>,
     /// Peek with a level bar when the master volume changes.
     pub volume_peek: bool,
     /// Peek with a level bar when the (laptop) screen brightness changes.
@@ -251,6 +255,11 @@ pub struct Config {
     pub nearby_pin: String,
     /// Folder received files are written to. Empty = `Downloads\Notch Island`.
     pub nearby_folder: String,
+    /// Accept incoming LocalSend transfers at all, including while every panel is closed. Off
+    /// still lets this PC discover other devices and send to them (Shelf tab, launcher `send`
+    /// command); it only refuses to listen for anything coming in, so there is no idle network
+    /// thread for someone who never wants to receive files this way.
+    pub nearby_receive: bool,
     /// Global hotkey that toggles the launcher; `None` = launcher off.
     pub launcher_hotkey: Option<Hotkey>,
     /// Currency of the second row under a currency conversion ("gbp"); empty = no second row.
@@ -306,6 +315,8 @@ impl Default for Config {
             setup_done: false,
             google_client_id: String::new(),
             google_client_secret: String::new(),
+            google_calendars: String::new(),
+            google_calendar_list: Vec::new(),
             volume_peek: true,
             brightness_peek: true,
             lock_peek: true,
@@ -321,6 +332,7 @@ impl Default for Config {
             shelf_expire: ShelfExpire::Day,
             nearby_pin: String::new(),
             nearby_folder: String::new(),
+            nearby_receive: false,
             launcher_hotkey: Some(Hotkey::DEFAULT),
             currency_also: String::new(),
             shortcuts: Vec::new(),
@@ -461,6 +473,7 @@ pub fn parse(text: &str) -> Config {
                 }
             }
             "nearby_folder" if v.len() <= 260 => c.nearby_folder = v.trim().trim_matches('"').to_string(),
+            "nearby_receive" => c.nearby_receive = truthy(v),
             "launcher_hotkey" => {
                 if matches!(v.to_ascii_lowercase().as_str(), "off" | "none" | "0" | "no" | "disabled") {
                     c.launcher_hotkey = None;
@@ -507,6 +520,16 @@ pub fn parse(text: &str) -> Config {
             "setup_done" => c.setup_done = truthy(v),
             "google_client_id" if v.len() <= 256 && !v.contains(char::is_whitespace) => c.google_client_id = v.to_string(),
             "google_client_secret" if v.len() <= 256 && !v.contains(char::is_whitespace) => c.google_client_secret = v.to_string(),
+            "google_calendars" if v.len() <= 1024 => c.google_calendars = v.trim().trim_matches('"').to_string(),
+            "google_calendar_list" if v.len() <= 4096 => {
+                c.google_calendar_list = v
+                    .split(';')
+                    .filter_map(|entry| entry.split_once('|'))
+                    .map(|(id, name)| (id.trim().to_string(), name.trim().to_string()))
+                    .filter(|(id, _)| !id.is_empty())
+                    .take(8)
+                    .collect();
+            }
             "ping_host" if !v.is_empty() && v.len() <= 253 && !v.contains(char::is_whitespace) => {
                 c.ping_host = v.to_string()
             }
@@ -721,6 +744,11 @@ setup_done = {setupdone}
 # see the README. After signing in, agenda_source is set to google.
 google_client_id = {gid}
 google_client_secret = {gsecret}
+# Extra calendars to show next to yours, comma-separated calendar IDs (Calendar settings > Integrate
+# calendar > Calendar ID). Empty = your own calendar only.
+google_calendars = {gcals}
+# The calendars your account has, as id|name pairs (refreshed from Settings > Data).
+google_calendar_list = {gcallist}
 
 # Live upload / download speed on the System tab (1/0). Off = network counters are never opened.
 net_speed = {netspeed}
@@ -786,6 +814,10 @@ nearby_folder = {nearbyfolder}
 # The PIN is shown on the Shelf's Nearby rail so you can read it out. Both this and the folder are
 # also editable in the island: Settings > Data > Nearby PIN / Received files.
 nearby_pin = {nearbypin}
+
+# Accept incoming transfers at all (1), including while every panel is closed, or only let this PC
+# discover other devices and send to them, never listen for anything coming in (0).
+nearby_receive = {nearbyreceive}
 
 # Size of the whole island in percent (80-200). The Settings page steps it by 5 between 80 and 150.
 ui_scale = {uiscale}
@@ -864,6 +896,13 @@ accent = {accent}
         setupdone = b(c.setup_done),
         gid = c.google_client_id,
         gsecret = c.google_client_secret,
+        gcals = c.google_calendars,
+        gcallist = c
+            .google_calendar_list
+            .iter()
+            .map(|(id, name)| format!("{}|{}", id, name.replace(['|', ';', '\n', '\r'], " ")))
+            .collect::<Vec<_>>()
+            .join(";"),
         volpeek = b(c.volume_peek),
         brightpeek = b(c.brightness_peek),
         lockpeek = b(c.lock_peek),
@@ -883,6 +922,7 @@ accent = {accent}
         shelfmode = if c.shelf_mode == ShelfMode::Copies { "copies" } else { "links" },
         nearbypin = c.nearby_pin,
         nearbyfolder = c.nearby_folder,
+        nearbyreceive = b(c.nearby_receive),
         shelfexpire = match c.shelf_expire {
             ShelfExpire::Never => "never",
             ShelfExpire::Hour => "1h",
@@ -995,6 +1035,9 @@ mod tests {
             shelf_expire: ShelfExpire::OnQuit,
             nearby_pin: "1234".into(),
             nearby_folder: "D:\\Received".into(),
+            nearby_receive: true,
+            google_calendars: "family@example.com, work@example.com".into(),
+            google_calendar_list: vec![("primary".into(), "Lander".into()), ("family@example.com".into(), "Family".into())],
             launcher_hotkey: Some(Hotkey { mods: crate::launcher::modk::WIN | crate::launcher::modk::SHIFT, vk: 0x4B }),
             currency_also: "gbp".into(),
             shortcuts: vec![
@@ -1082,6 +1125,33 @@ mod tests {
         assert_eq!(c.week_start, WeekStart::Sunday);
         assert_eq!(c.agenda_days, 7, "clamped to the 7-60 range");
         assert_eq!(parse("week_start = bogus").week_start, WeekStart::Monday);
+    }
+
+    #[test]
+    fn google_calendar_list_round_trips_and_skips_damage() {
+        let c = parse("google_calendar_list = primary|Lander;fam@x|Gezin | a;|nameless;fam@x|dup");
+        assert_eq!(c.google_calendar_list, vec![("primary".into(), "Lander".into()), ("fam@x".into(), "Gezin | a".into()), ("fam@x".into(), "dup".into())]);
+        let mut c = Config::default();
+        c.google_calendar_list = vec![("primary".into(), "Lander; work".into())];
+        assert_eq!(parse(&render(&c)).google_calendar_list, vec![("primary".into(), "Lander  work".into())]);
+    }
+
+    #[test]
+    fn google_calendars_default_empty_and_round_trip() {
+        assert_eq!(Config::default().google_calendars, "");
+        assert_eq!(parse("google_calendars = a@x.com, b@group.calendar.google.com").google_calendars, "a@x.com, b@group.calendar.google.com");
+        let mut c = Config::default();
+        c.google_calendars = "family@group.calendar.google.com".into();
+        assert_eq!(parse(&render(&c)).google_calendars, "family@group.calendar.google.com");
+    }
+
+    #[test]
+    fn nearby_receive_defaults_off_and_round_trips() {
+        assert_eq!(Config::default().nearby_receive, false);
+        assert_eq!(parse("nearby_receive = 1").nearby_receive, true);
+        let mut c = Config::default();
+        c.nearby_receive = true;
+        assert_eq!(parse(&render(&c)).nearby_receive, true);
     }
 
     #[test]

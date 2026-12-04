@@ -10,6 +10,7 @@ use crate::agenda::WeekStart;
 use crate::config::{
     gb, sev, AlarmRepeat, AlarmTone, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode, SoundPack,
 };
+use crate::google;
 use crate::weather::Units;
 use crate::layout::{settings_ctl_right, Rect, Style, ROW_H, VISIBLE_ROWS};
 
@@ -78,6 +79,9 @@ pub enum Id {
     ShelfExpire,
     NearbyPin,
     NearbyFolder,
+    NearbyReceive,
+    /// One chip per calendar of the account, named from `Config::google_calendar_list`.
+    Calendars,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +95,8 @@ pub enum Ctl {
     Step,
     /// Multi-select chips (any number on).
     Chips(&'static [&'static str]),
+    /// Chips named after the account's calendars (see `Id::Calendars`).
+    Calendars,
     /// Plain buttons (no selected state).
     Buttons(&'static [&'static str]),
     /// A text field: clicking the row (or the field) starts editing in place.
@@ -104,7 +110,7 @@ pub struct Row {
     pub ctl: Ctl,
 }
 
-pub const ROWS: [Row; 50] = [
+pub const ROWS: [Row; 52] = [
     Row { id: Id::ExpandOn, label: "Expand on", ctl: Ctl::Seg(&["Hover", "Click"]) },
     Row { id: Id::Style, label: "Style", ctl: Ctl::Seg(&["Notch", "Island"]) },
     Row { id: Id::Accent, label: "Accent colour", ctl: Ctl::Swatch },
@@ -155,12 +161,24 @@ pub const ROWS: [Row; 50] = [
     Row { id: Id::ShelfExpire, label: "Shelf clears", ctl: Ctl::Seg(&["Never", "1 h", "1 d", "Quit"]) },
     Row { id: Id::NearbyPin, label: "Nearby PIN", ctl: Ctl::Text },
     Row { id: Id::NearbyFolder, label: "Received files", ctl: Ctl::Text },
+    Row { id: Id::NearbyReceive, label: "Accept incoming files", ctl: Ctl::Toggle },
+    Row { id: Id::Calendars, label: "Calendars", ctl: Ctl::Calendars },
 ];
 
 /// The row definition for an id.
 pub fn row(id: Id) -> &'static Row {
     ROWS.iter().find(|r| r.id == id).unwrap_or(&ROWS[0])
 }
+
+/// Number of calendar chips on the Data page (none until the calendar list has been read).
+pub fn chip_count(c: &Config) -> usize {
+    c.google_calendar_list.len().min(CAL_CHIPS)
+}
+
+/// Calendar chips on the Data page: four at most, so the row still leaves room for its label.
+pub const CAL_CHIPS: usize = 4;
+/// Wider than the Game bar chips, since calendar names are longer.
+pub const CAL_CHIP_W: f32 = 58.0;
 
 // ------------------------------------------------------------------------------- categories
 
@@ -296,16 +314,14 @@ pub fn rows_of(cat: Cat, c: &Config) -> RowList {
                 RowList::from(&[Id::Dnd, Id::HideFullscreen, Id::FullscreenMode])
             }
         }
-        Cat::Data => RowList::from(&[
-            Id::NearbyPin,
-            Id::NearbyFolder,
-            Id::ClipImages,
-            Id::Privacy,
-            Id::HistorySize,
-            Id::NetSpeed,
-            Id::ShelfMode,
-            Id::ShelfExpire,
-        ]),
+        Cat::Data => {
+            let mut ids = vec![Id::NearbyPin, Id::NearbyFolder, Id::NearbyReceive];
+            if !c.google_calendar_list.is_empty() {
+                ids.push(Id::Calendars);
+            }
+            ids.extend([Id::ClipImages, Id::Privacy, Id::HistorySize, Id::NetSpeed, Id::ShelfMode, Id::ShelfExpire]);
+            RowList::from(&ids)
+        }
     }
 }
 
@@ -356,11 +372,17 @@ pub fn summary(cat: Cat, c: &Config) -> String {
 pub struct Page {
     pub cat: Option<Cat>,
     pub rows: RowList,
+    /// Calendar chips shown on this page (Data only).
+    pub chips: usize,
 }
 
 impl Page {
     pub fn new(cat: Option<Cat>, c: &Config) -> Page {
-        Page { cat, rows: cat.map_or(RowList::from(&[]), |k| rows_of(k, c)) }
+        Page {
+            cat,
+            rows: cat.map_or(RowList::from(&[]), |k| rows_of(k, c)),
+            chips: if cat == Some(Cat::Data) { chip_count(c) } else { 0 },
+        }
     }
 
     pub fn is_grid(&self) -> bool {
@@ -431,7 +453,7 @@ pub fn page_hit(page: &Page, content: Rect, scroll: f32, x: f32, y: f32) -> Opti
             let i = idx as usize;
             let id = *page.rows.as_slice().get(i)?;
             let row_y = content.y + (i as f32 - scroll) * ROW_H;
-            hit(row(id), settings_ctl_right(content), row_y, x, y).map(|s| PageHit::Row(i, s))
+            hit(row(id), page.chips, settings_ctl_right(content), row_y, x, y).map(|s| PageHit::Row(i, s))
         }
     }
 }
@@ -450,9 +472,22 @@ fn seg_w(labels: &[&str]) -> f32 {
 /// Rectangles of a row's sub-controls, for controls whose right edge is `right` and whose row
 /// starts at `y`. Returns the rectangles and how many are used.
 pub fn sub_rects(ctl: Ctl, right: f32, y: f32) -> ([Rect; 8], usize) {
+    sub_rects_with(ctl, 0, right, y)
+}
+
+/// Like `sub_rects`, with `chips` calendar chips for `Ctl::Calendars` (the other controls ignore it).
+pub fn sub_rects_with(ctl: Ctl, chips: usize, right: f32, y: f32) -> ([Rect; 8], usize) {
     let mut out = [Rect::default(); 8];
     let ty = y + (ROW_H - CTL_H) * 0.5;
     let n = match ctl {
+        Ctl::Calendars => {
+            let n = chips.min(CAL_CHIPS);
+            let x0 = right - CAL_CHIP_W * n as f32;
+            for i in 0..n {
+                out[i] = Rect::new(x0 + i as f32 * CAL_CHIP_W, ty, CAL_CHIP_W, CTL_H);
+            }
+            n
+        }
         Ctl::Toggle => {
             out[0] = Rect::new(right - 36.0, ty, 36.0, CTL_H);
             1
@@ -504,8 +539,8 @@ pub fn sub_rects(ctl: Ctl, right: f32, y: f32) -> ([Rect; 8], usize) {
 }
 
 /// Which sub-control of `row` is under (x, y)? Toggles react on the whole row.
-pub fn hit(row: &Row, right: f32, row_y: f32, x: f32, y: f32) -> Option<usize> {
-    let (rects, n) = sub_rects(row.ctl, right, row_y);
+pub fn hit(row: &Row, chips: usize, right: f32, row_y: f32, x: f32, y: f32) -> Option<usize> {
+    let (rects, n) = sub_rects_with(row.ctl, chips, right, row_y);
     for (i, r) in rects.iter().take(n).enumerate() {
         if r.inflate_xy(1.0, 3.0).contains(x, y) {
             return Some(i);
@@ -549,6 +584,7 @@ fn toggle_cfg(id: Id, c: &Config) -> bool {
         Id::ShelfPeek => c.shelf_peek,
         Id::SoundsOn => c.sounds,
         Id::UiSounds => c.ui_sounds,
+        Id::NearbyReceive => c.nearby_receive,
         _ => false,
     }
 }
@@ -613,6 +649,9 @@ fn chip_bits(id: Id) -> &'static [u16] {
 
 /// Is chip `k` of row `id` switched on?
 pub fn chip_on(id: Id, c: &Config, k: usize) -> bool {
+    if id == Id::Calendars {
+        return c.google_calendar_list.get(k).is_some_and(|(id, _)| google::calendar_selected(&c.google_calendars, id));
+    }
     if id == Id::EventSounds {
         return EVENT_BITS.get(k).is_some_and(|b| c.sound_events & b != 0);
     }
@@ -728,6 +767,12 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
         Id::DownloadPeek => c.download_peek = !c.download_peek,
         Id::WifiPeek => c.wifi_peek = !c.wifi_peek,
         Id::ShelfPeek => c.shelf_peek = !c.shelf_peek,
+        Id::NearbyReceive => c.nearby_receive = !c.nearby_receive,
+        Id::Calendars => {
+            if let Some((id, _)) = c.google_calendar_list.get(sub).cloned() {
+                c.google_calendars = google::toggle_calendar(&c.google_calendars, &id);
+            }
+        }
         Id::ShelfMode => c.shelf_mode = if sub == 1 { ShelfMode::Copies } else { ShelfMode::Links },
         Id::ShelfExpire => {
             c.shelf_expire = match sub {
@@ -843,7 +888,7 @@ mod tests {
     fn every_row_has_rects_inside_the_row() {
         let right = 400.0;
         for row in ROWS.iter() {
-            let (rects, n) = sub_rects(row.ctl, right, 100.0);
+            let (rects, n) = sub_rects_with(row.ctl, CAL_CHIPS, right, 100.0);
             assert!(n >= 1);
             for r in rects.iter().take(n) {
                 assert!(r.right() <= right + 0.01, "{:?}", row.id);
@@ -860,7 +905,7 @@ mod tests {
         // Row content is 416 wide; the widest control block must leave 150 px for the label.
         let right = 416.0 - 8.0;
         for row in ROWS.iter() {
-            let (rects, n) = sub_rects(row.ctl, right, 0.0);
+            let (rects, n) = sub_rects_with(row.ctl, CAL_CHIPS, right, 0.0);
             assert!(rects[0].x > 150.0, "{:?} control starts at {}", row.id, rects[0].x);
             assert!(n <= 8);
         }
@@ -878,7 +923,8 @@ mod tests {
 
     #[test]
     fn every_row_lives_in_exactly_one_category() {
-        let c = all_on();
+        let mut c = all_on();
+        c.google_calendar_list = vec![("primary".into(), "Lander".into())];
         let mut seen: Vec<Id> = Vec::new();
         for cat in Cat::ALL {
             let list = rows_of(cat, &c);
@@ -905,12 +951,33 @@ mod tests {
         assert_eq!(rows_of(Cat::Sounds, &c).as_slice(), &[Id::SoundsOn]);
         // Focus (game bar on), General, Sounds and Data scroll; Look and the Peeks grid fit exactly.
         assert_eq!(Page::new(Some(Cat::Look), &c).max_scroll(), 2.0);
-        assert_eq!(Page::new(Some(Cat::Data), &c).max_scroll(), 4.0);
+        assert_eq!(Page::new(Some(Cat::Data), &c).max_scroll(), 5.0); // +1 row: accept incoming files
         assert_eq!(Page::new(Some(Cat::General), &c).max_scroll(), 8.0); // +3 rows: agenda range, week start, clock
         assert_eq!(Page::new(Some(Cat::Peeks), &c).max_scroll(), 0.0);
         assert_eq!(Page::new(None, &c).max_scroll(), 0.0);
         c.sounds = true;
         assert_eq!(Page::new(Some(Cat::Sounds), &c).max_scroll(), 4.0);
+    }
+
+    #[test]
+    fn calendar_chips_follow_the_fetched_list() {
+        let mut c = Config::default();
+        assert!(!rows_of(Cat::Data, &c).as_slice().contains(&Id::Calendars), "no row before the list is read");
+        c.google_calendar_list = vec![("primary".into(), "Lander".into()), ("fam@x".into(), "Family".into())];
+        assert!(rows_of(Cat::Data, &c).as_slice().contains(&Id::Calendars));
+        assert_eq!(Page::new(Some(Cat::Data), &c).chips, 2);
+        assert!(chip_on(Id::Calendars, &c, 0), "own calendar is on by default");
+        assert!(!chip_on(Id::Calendars, &c, 1));
+        apply(&mut c, false, Id::Calendars, 1);
+        assert!(chip_on(Id::Calendars, &c, 1));
+        assert_eq!(c.google_calendars, "primary,fam@x");
+        apply(&mut c, false, Id::Calendars, 0);
+        assert_eq!(c.google_calendars, "fam@x");
+        apply(&mut c, false, Id::Calendars, 1);
+        assert_eq!(c.google_calendars, "fam@x", "the last calendar cannot be switched off");
+        let (rects, n) = sub_rects_with(Ctl::Calendars, 9, 300.0, 0.0);
+        assert_eq!(n, CAL_CHIPS, "capped");
+        assert!(rects[n - 1].right() <= 300.0 + 0.01);
     }
 
     #[test]
@@ -1040,9 +1107,9 @@ mod tests {
     #[test]
     fn toggles_hit_anywhere_in_the_row() {
         let r = row(Id::AlbumArt);
-        assert_eq!(hit(r, 400.0, 50.0, 10.0, 60.0), Some(0));
-        assert_eq!(hit(r, 400.0, 50.0, 10.0, 49.0), None);
-        assert_eq!(hit(&ROWS[0], 400.0, 50.0, 10.0, 60.0), None);
+        assert_eq!(hit(r, 0, 400.0, 50.0, 10.0, 60.0), Some(0));
+        assert_eq!(hit(r, 0, 400.0, 50.0, 10.0, 49.0), None);
+        assert_eq!(hit(&ROWS[0], 0, 400.0, 50.0, 10.0, 60.0), None);
     }
 
     #[test]

@@ -131,6 +131,8 @@ pub enum AgendaData {
 pub struct Inbox {
     pub agenda: Option<Option<AgendaData>>,
     pub weather: Option<Option<crate::weather::Weather>>,
+    /// The account's calendars (`id`, `name`) from a finished calendar-list read.
+    pub calendars: Option<Vec<(String, String)>>,
 }
 
 // --------------------------------------------------------------------- parsing

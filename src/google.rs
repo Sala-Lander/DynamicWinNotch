@@ -206,14 +206,71 @@ pub fn rfc3339_utc(t: i64) -> String {
 
 /// Request path for the primary calendar: single events (repeats already expanded), soonest first.
 /// `timeMin` reaches `PAST_DAYS` back so an already-running multi-day event is still returned.
-pub fn events_path(now: i64) -> String {
+pub fn events_path(now: i64, calendar: &str) -> String {
     format!(
-        "/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=60\
+        "/calendar/v3/calendars/{}/events?singleEvents=true&orderBy=startTime&maxResults=60\
 &timeMin={}&timeMax={}&fields={}",
+        encode(calendar),
         encode(&rfc3339_utc(now - PAST_DAYS * 86_400)),
         encode(&rfc3339_utc(now + HORIZON_DAYS * 86_400)),
         encode("items(summary,location,status,start,end)"),
     )
+}
+
+/// The calendars to read: the comma-separated IDs from `config.ini`, or `primary` alone when none
+/// are given. Blank entries are skipped and the list is capped so one setting cannot fan out into
+/// dozens of requests.
+pub fn calendar_ids(list: &str) -> Vec<String> {
+    const MAX_CALENDARS: usize = 8;
+    let ids: Vec<String> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(MAX_CALENDARS)
+        .map(str::to_string)
+        .collect();
+    if ids.is_empty() {
+        vec!["primary".to_string()]
+    } else {
+        ids
+    }
+}
+
+/// The calendars of the signed-in account, as `(id, name)`. The account's own calendar is listed
+/// as `primary`, so a selection made before the list was known keeps matching it.
+pub const CALENDAR_LIST_PATH: &str = "/calendar/v3/users/me/calendarList?fields=items(id,summary,primary)";
+
+pub fn parse_calendar_list(body: &str) -> Option<Vec<(String, String)>> {
+    let j = json::parse(body)?;
+    let items = j.get("items")?.items();
+    let mut out = Vec::new();
+    for item in items {
+        let id = item.get("id").and_then(Json::str)?;
+        let own = item.get("primary").is_some_and(|v| matches!(v, Json::Bool(true)));
+        let name = item.get("summary").and_then(Json::str).unwrap_or(id);
+        let id = if own { "primary".to_string() } else { id.to_string() };
+        out.push((id, name.to_string()));
+    }
+    Some(out)
+}
+
+/// Whether calendar `id` is one of the selected calendars (see `calendar_ids`).
+pub fn calendar_selected(list: &str, id: &str) -> bool {
+    calendar_ids(list).iter().any(|c| c == id)
+}
+
+/// The selection with calendar `id` switched on or off. The last calendar left cannot be switched
+/// off, so the selection never ends up empty.
+pub fn toggle_calendar(list: &str, id: &str) -> String {
+    let mut ids = calendar_ids(list);
+    if let Some(pos) = ids.iter().position(|c| c == id) {
+        if ids.len() > 1 {
+            ids.remove(pos);
+        }
+    } else if ids.len() < 8 {
+        ids.push(id.to_string());
+    }
+    ids.join(",")
 }
 
 /// Events of an `events.list` reply. `offset` is the local zone's seconds east of UTC (for
@@ -318,10 +375,48 @@ mod tests {
 
     #[test]
     fn events_path_window() {
-        let p = events_path(0);
+        let p = events_path(0, "primary");
         assert!(p.contains("timeMin=1969-11-27T00%3A00%3A00Z"));
         assert!(p.contains("timeMax=1970-04-11T00%3A00%3A00Z"));
         assert!(p.starts_with("/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime"));
+    }
+
+    #[test]
+    fn calendar_ids_default_to_primary_and_skip_blanks() {
+        assert_eq!(calendar_ids(""), vec!["primary"]);
+        assert_eq!(calendar_ids(" , "), vec!["primary"]);
+        assert_eq!(calendar_ids("a@x.com, ,b@group.calendar.google.com"), vec!["a@x.com", "b@group.calendar.google.com"]);
+        assert_eq!(calendar_ids(&(0..20).map(|i| format!("c{i}")).collect::<Vec<_>>().join(",")).len(), 8);
+    }
+
+    #[test]
+    fn calendar_list_parses_ids_names_and_the_primary_flag() {
+        let body = r#"{"items":[{"id":"me@gmail.com","summary":"Lander","primary":true},{"id":"fam@group.calendar.google.com","summary":"Gezin"},{"id":"x@y.z"}]}"#;
+        assert_eq!(
+            parse_calendar_list(body),
+            Some(vec![
+                ("primary".to_string(), "Lander".to_string()),
+                ("fam@group.calendar.google.com".to_string(), "Gezin".to_string()),
+                ("x@y.z".to_string(), "x@y.z".to_string()),
+            ])
+        );
+        assert!(parse_calendar_list(r#"{"error":{"code":403}}"#).is_none());
+    }
+
+    #[test]
+    fn toggling_keeps_at_least_one_calendar() {
+        assert!(calendar_selected("", "primary"));
+        assert_eq!(toggle_calendar("", "fam@x"), "primary,fam@x");
+        assert_eq!(toggle_calendar("primary,fam@x", "fam@x"), "primary");
+        assert_eq!(toggle_calendar("primary", "primary"), "primary", "last one stays on");
+        assert!(calendar_selected("primary,fam@x", "fam@x"));
+        assert!(!calendar_selected("fam@x", "primary"));
+    }
+
+    #[test]
+    fn events_path_encodes_the_calendar_id() {
+        let p = events_path(0, "family@group.calendar.google.com");
+        assert!(p.starts_with("/calendar/v3/calendars/family%40group.calendar.google.com/events?"));
     }
 
     #[test]

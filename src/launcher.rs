@@ -203,6 +203,8 @@ pub enum Action {
     /// Type this text into the app that was in front (an emoji).
     PasteText(String),
     Run(Command),
+    /// Send a shelf file (by path) to a nearby device (by alias); `send <device> <file>`.
+    SendNearby(String, String),
     /// A hint row that cannot be run.
     Nothing,
 }
@@ -231,6 +233,7 @@ impl Item {
             Action::Shell(_) | Action::Run(_) => "Run",
             Action::Reveal(_) => "Show",
             Action::OpenWith(_) => "Open with",
+            Action::SendNearby(..) => "Send",
             Action::Nothing => "",
         }
     }
@@ -304,6 +307,10 @@ pub struct Sources<'a> {
     pub shortcuts: &'a [Shortcut],
     /// Currency for the second conversion row ("gbp"); empty = none.
     pub also: &'a str,
+    /// Aliases of the nearby devices seen right now (see `nearby.rs`), for `send <device> <file>`.
+    pub nearby: &'a [String],
+    /// Files currently on the shelf, as (name, path), for `send <device> <file>`.
+    pub shelf_files: &'a [(String, String)],
 }
 
 // ---------------------------------------------------------------- queries
@@ -711,10 +718,10 @@ fn is_stop_word(a: &str) -> bool {
 }
 
 /// The command rows for the text after `>`. Empty text lists every command.
-pub fn commands(rest: &str) -> Vec<Item> {
+pub fn commands(rest: &str, src: &Sources) -> Vec<Item> {
     let norm = normalize(rest);
     let mut out = Vec::new();
-    let quick = quick_items(rest);
+    let quick = quick_items(rest, src);
 
     // timer: "timer", "tim", "timer 5m", "timer 1h 30m", "timer stop"
     let (first, args) = match norm.split_once(' ') {
@@ -759,10 +766,10 @@ pub fn commands(rest: &str) -> Vec<Item> {
 /// Longest note text taken from the command line, in characters.
 const MAX_NOTE_CHARS: usize = 2000;
 
-/// The `note`, `task` and `remind` commands. They need the text as typed (capitals and all), so
-/// they read the raw command line. The bare words, and any prefix of two letters or more, show
-/// how to use them.
-fn quick_items(rest: &str) -> Vec<Item> {
+/// The `note`, `task`, `remind` and `send` commands. They need the text as typed (capitals and
+/// all), so they read the raw command line. The bare words, and any prefix of two letters or
+/// more, show how to use them.
+fn quick_items(rest: &str, src: &Sources) -> Vec<Item> {
     let raw = rest.trim();
     let (word, args) = raw.split_once(char::is_whitespace).map_or((raw, ""), |(w, a)| (w, a.trim()));
     let word = word.to_lowercase();
@@ -806,12 +813,15 @@ fn quick_items(rest: &str) -> Vec<Item> {
                 None => hint("Remind", "start with a time: remind 15m call Anna (max 3 h)"),
             }
         }
+        "send" if args.is_empty() => hint("Send", "send <device> <file on the shelf>"),
+        "send" => send_items(args, src),
         w if w.len() >= 2 && args.is_empty() => {
             let mut out = Vec::new();
             for (kw, title, detail) in [
                 ("note", "Note", "note <text> saves a text tile on the shelf"),
                 ("task", "Task", "task <text> [due 17:00 | due tomorrow]"),
                 ("remind", "Remind", "remind 15m <text>"),
+                ("send", "Send", "send <device> <file on the shelf>"),
             ] {
                 if kw.starts_with(w) {
                     out.push(Item::new(Section::Commands, title, detail, Action::Nothing));
@@ -821,6 +831,49 @@ fn quick_items(rest: &str) -> Vec<Item> {
         }
         _ => Vec::new(),
     }
+}
+
+/// `send <device> <file>`: match `device` against the nearby devices seen right now and `file`
+/// against the names on the shelf, and offer one row per matching pair (capped, so a short
+/// fragment of either does not flood the list).
+fn send_items(args: &str, src: &Sources) -> Vec<Item> {
+    const MAX_ROWS: usize = 8;
+    let (dev_frag, file_frag) = args.split_once(char::is_whitespace).map_or((args, ""), |(d, f)| (d, f.trim()));
+    let dev_frag = dev_frag.to_lowercase();
+    if src.nearby.is_empty() {
+        return vec![Item::new(Section::Commands, "Send", "no nearby devices found yet", Action::Nothing)];
+    }
+    let devices: Vec<&String> = src.nearby.iter().filter(|a| a.to_lowercase().contains(&dev_frag)).collect();
+    if devices.is_empty() {
+        return vec![Item::new(Section::Commands, "Send", format!("no nearby device matches \"{dev_frag}\""), Action::Nothing)];
+    }
+    if file_frag.is_empty() {
+        return devices
+            .iter()
+            .take(MAX_ROWS)
+            .map(|d| Item::new(Section::Commands, format!("Send to {d}"), "type a file from the shelf next", Action::Nothing))
+            .collect();
+    }
+    let frag = file_frag.to_lowercase();
+    let files: Vec<&(String, String)> = src.shelf_files.iter().filter(|(name, _)| name.to_lowercase().contains(&frag)).collect();
+    if files.is_empty() {
+        return vec![Item::new(Section::Commands, "Send", format!("nothing on the shelf matches \"{file_frag}\""), Action::Nothing)];
+    }
+    let mut out = Vec::new();
+    'outer: for d in &devices {
+        for (name, path) in &files {
+            out.push(Item::new(
+                Section::Commands,
+                format!("Send \"{name}\" to {d}"),
+                "from the shelf",
+                Action::SendNearby((*d).clone(), path.clone()),
+            ));
+            if out.len() >= MAX_ROWS {
+                break 'outer;
+            }
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------- calculator
@@ -1380,7 +1433,7 @@ fn recent_items(src: &Sources) -> Vec<Item> {
 /// windows and the clipboard.
 pub fn build_items(query: &str, src: &Sources) -> Vec<Item> {
     let text = match parse_query(query) {
-        Query::Command(rest) => return commands(rest),
+        Query::Command(rest) => return commands(rest, src),
         Query::Windows(rest) => return window_items(src, rest, MAX_WINDOW_HITS, false),
         Query::Emoji(rest) => return emoji_items(rest),
         Query::Search(t) => t,
@@ -1911,6 +1964,8 @@ mod tests {
             rates: RateStatus::Unavailable,
             shortcuts: &[],
             also: "",
+            nearby: &[],
+            shelf_files: &[],
         }
     }
 
@@ -2059,41 +2114,41 @@ mod tests {
     #[test]
     fn commands_list_and_match() {
         // ">" alone lists everything
-        let all = commands("");
+        let all = commands("", &base());
         assert_eq!(all.len(), COMMANDS.len() + 1);
         assert_eq!(titles(&all)[..3], ["Timer", "Open settings", "Clear clipboard"]);
         // timer with a duration is runnable
-        let t = commands("timer 5m");
+        let t = commands("timer 5m", &base());
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].action, Action::Run(Command::Timer(300)));
         assert_eq!(t[0].title, "Start timer \u{b7} 5 min");
-        assert_eq!(commands("TIMER 1h 30m")[0].action, Action::Run(Command::Timer(5400)));
-        assert_eq!(commands("timer 90s")[0].action, Action::Run(Command::Timer(90)));
+        assert_eq!(commands("TIMER 1h 30m", &base())[0].action, Action::Run(Command::Timer(5400)));
+        assert_eq!(commands("timer 90s", &base())[0].action, Action::Run(Command::Timer(90)));
         // timer without or with a bad duration is only a hint
-        assert_eq!(commands("timer")[0].action, Action::Nothing);
-        assert_eq!(commands("tim")[0].action, Action::Nothing);
-        assert_eq!(commands("timer soon")[0].action, Action::Nothing);
-        assert_eq!(commands("timer 9h")[0].action, Action::Nothing);
+        assert_eq!(commands("timer", &base())[0].action, Action::Nothing);
+        assert_eq!(commands("tim", &base())[0].action, Action::Nothing);
+        assert_eq!(commands("timer soon", &base())[0].action, Action::Nothing);
+        assert_eq!(commands("timer 9h", &base())[0].action, Action::Nothing);
         // settings, by any prefix of a key
-        assert_eq!(commands("settings")[0].action, Action::Run(Command::Settings));
-        assert_eq!(commands("pref")[0].action, Action::Run(Command::Settings));
+        assert_eq!(commands("settings", &base())[0].action, Action::Run(Command::Settings));
+        assert_eq!(commands("pref", &base())[0].action, Action::Run(Command::Settings));
         // clear clipboard
-        assert_eq!(commands("wipe clip")[0].action, Action::Run(Command::ClearClipboard));
-        assert_eq!(commands("  clear   clipboard ")[0].action, Action::Run(Command::ClearClipboard));
-        assert_eq!(commands("clear")[0].action, Action::Run(Command::ClearClipboard));
+        assert_eq!(commands("wipe clip", &base())[0].action, Action::Run(Command::ClearClipboard));
+        assert_eq!(commands("  clear   clipboard ", &base())[0].action, Action::Run(Command::ClearClipboard));
+        assert_eq!(commands("clear", &base())[0].action, Action::Run(Command::ClearClipboard));
         // unknown
-        assert!(commands("frobnicate").is_empty());
+        assert!(commands("frobnicate", &base()).is_empty());
         // "set" finds settings only; word prefixes work too ("pap" is not "recycle bin")
-        assert_eq!(titles(&commands("set")), vec!["Open settings"]);
-        assert_eq!(titles(&commands("bin")), vec!["Recycle Bin"]);
+        assert_eq!(titles(&commands("set", &base())), vec!["Open settings"]);
+        assert_eq!(titles(&commands("bin", &base())), vec!["Recycle Bin"]);
         // more commands
-        assert_eq!(commands("stopwatch")[0].action, Action::Run(Command::Stopwatch));
-        assert_eq!(commands("timer stop")[0].action, Action::Run(Command::StopTimer));
-        assert_eq!(commands("suspend")[0].action, Action::Run(Command::System(SysCmd::Sleep)));
-        assert_eq!(commands("reboot")[0].action, Action::Run(Command::System(SysCmd::Restart)));
-        assert_eq!(commands("wifi")[0].action, Action::Run(Command::Shell("ms-settings:network-wifi")));
-        assert_eq!(commands("cancel shut")[0].action, Action::Run(Command::System(SysCmd::Cancel)));
-        assert_eq!(commands("quit")[0].action, Action::Run(Command::Quit));
+        assert_eq!(commands("stopwatch", &base())[0].action, Action::Run(Command::Stopwatch));
+        assert_eq!(commands("timer stop", &base())[0].action, Action::Run(Command::StopTimer));
+        assert_eq!(commands("suspend", &base())[0].action, Action::Run(Command::System(SysCmd::Sleep)));
+        assert_eq!(commands("reboot", &base())[0].action, Action::Run(Command::System(SysCmd::Restart)));
+        assert_eq!(commands("wifi", &base())[0].action, Action::Run(Command::Shell("ms-settings:network-wifi")));
+        assert_eq!(commands("cancel shut", &base())[0].action, Action::Run(Command::System(SysCmd::Cancel)));
+        assert_eq!(commands("quit", &base())[0].action, Action::Run(Command::Quit));
         // every command is reachable by its own title key and has a unique title
         let mut seen = std::collections::HashSet::new();
         for c in COMMANDS {
@@ -2108,7 +2163,7 @@ mod tests {
     #[test]
     fn note_task_and_remind_commands() {
         let one = |q: &str| {
-            let v = commands(q);
+            let v = commands(q, &base());
             assert_eq!(v.len(), 1, "{q}: {:?}", v.iter().map(|i| &i.title).collect::<Vec<_>>());
             v.into_iter().next().unwrap()
         };
@@ -2143,20 +2198,55 @@ mod tests {
         assert_eq!(one("remind 9h x").action, Action::Nothing);
         // the bare words and prefixes only explain
         for q in ["note", "task", "remind", "no", "ta", "rem"] {
-            assert_eq!(commands(q)[0].action, Action::Nothing, "{q}");
+            assert_eq!(commands(q, &base())[0].action, Action::Nothing, "{q}");
         }
-        assert_eq!(commands("not")[0].title, "Note");
+        assert_eq!(commands("not", &base())[0].title, "Note");
         // "re" is also the start of other commands; the hint comes first and does not hide them
-        let re = commands("re");
+        let re = commands("re", &base());
         assert_eq!(re[0].title, "Remind");
         assert!(re.len() > 1);
         // a plain ">" does not list them, and unrelated words are untouched
-        assert_eq!(commands("").len(), COMMANDS.len() + 1);
-        assert!(commands("frobnicate").is_empty());
+        assert_eq!(commands("", &base()).len(), COMMANDS.len() + 1);
+        assert!(commands("frobnicate", &base()).is_empty());
         // "task manager" still opens Task Manager, first in the list
-        let tm = commands("task manager");
+        let tm = commands("task manager", &base());
         assert_eq!(tm[0].action, Action::Run(Command::Shell("taskmgr")));
         assert!(tm.iter().any(|i| i.action == Action::Run(Command::Task { text: "manager".into(), due: Due::None })));
+    }
+
+    #[test]
+    fn send_command_matches_devices_and_shelf_files() {
+        let nearby = vec!["Anna's Laptop".to_string(), "Office PC".to_string()];
+        let files = vec![("report.pdf".to_string(), "C:\\shelf\\report.pdf".to_string()), ("photo.png".to_string(), "C:\\shelf\\photo.png".to_string())];
+        let src = Sources { nearby: &nearby, shelf_files: &files, ..base() };
+
+        // bare word and short prefixes only explain
+        assert_eq!(commands("send", &src)[0].action, Action::Nothing);
+        assert_eq!(commands("se", &src)[0].title, "Send");
+
+        // no devices at all
+        assert_eq!(commands("send anna report", &base())[0].action, Action::Nothing);
+
+        // device fragment matches nobody
+        assert_eq!(commands("send xyz report", &src)[0].action, Action::Nothing);
+
+        // device matches, no file fragment yet: a hint per matching device, nothing runnable
+        let hint = commands("send anna", &src);
+        assert_eq!(titles(&hint), vec!["Send to Anna's Laptop"]);
+        assert!(hint.iter().all(|i| i.action == Action::Nothing));
+
+        // device matches but no shelf file does
+        assert_eq!(commands("send anna invoice", &src)[0].action, Action::Nothing);
+
+        // a real match: title names both, the action carries the alias and the real path
+        let hit = commands("send anna report", &src);
+        assert_eq!(titles(&hit), vec!["Send \"report.pdf\" to Anna's Laptop"]);
+        assert_eq!(hit[0].action, Action::SendNearby("Anna's Laptop".into(), "C:\\shelf\\report.pdf".into()));
+
+        // a fragment matching both devices and both files fans out, one row per pair
+        let fanout = commands("send o p", &src);
+        assert_eq!(fanout.len(), 4, "{:?}", titles(&fanout));
+        assert!(fanout.iter().all(|i| matches!(i.action, Action::SendNearby(..))));
     }
 
     #[test]

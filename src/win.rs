@@ -1232,7 +1232,13 @@ pub fn spawn_rates_fetch(hwnd: HANDLE, shared: Arc<Mutex<launcher::Shared>>, cac
 
 /// Read the calendar from disk, HTTPS or the Google API on a short-lived thread and tell the UI
 /// thread. `google` is the (client id, client secret) pair of the configured OAuth client.
-pub fn spawn_agenda_fetch(hwnd: HANDLE, inbox: Arc<Mutex<agenda::Inbox>>, source: agenda::Source, google: (String, String)) {
+pub fn spawn_agenda_fetch(
+    hwnd: HANDLE,
+    inbox: Arc<Mutex<agenda::Inbox>>,
+    source: agenda::Source,
+    google: (String, String),
+    calendars: Vec<String>,
+) {
     let _ = std::thread::Builder::new().name("agenda-fetch".into()).stack_size(256 * 1024).spawn(move || {
         let data = match &source {
             agenda::Source::File(p) => std::fs::read(p)
@@ -1241,7 +1247,7 @@ pub fn spawn_agenda_fetch(hwnd: HANDLE, inbox: Arc<Mutex<agenda::Inbox>>, source
                 .map(|b| agenda::AgendaData::Ics(String::from_utf8_lossy(&b).into_owned())),
             agenda::Source::Https { host, path } => https_get_max(host, path, agenda::MAX_BYTES)
                 .map(|b| agenda::AgendaData::Ics(String::from_utf8_lossy(&b).into_owned())),
-            agenda::Source::Google => fetch_google_events(&google.0, &google.1).map(agenda::AgendaData::Events),
+            agenda::Source::Google => fetch_google_events(&google.0, &google.1, &calendars).map(agenda::AgendaData::Events),
             agenda::Source::None => None,
         };
         inbox.lock().unwrap_or_else(|e| e.into_inner()).agenda = Some(data);
@@ -1250,9 +1256,15 @@ pub fn spawn_agenda_fetch(hwnd: HANDLE, inbox: Arc<Mutex<agenda::Inbox>>, source
 }
 
 // ------------------------------------------------------------------ Nearby
-/// Discover LocalSend devices and receive on the LocalSend port (see `nearby.rs`).
-pub fn spawn_nearby(hwnd: HANDLE, shared: Arc<Mutex<crate::nearby::Shared>>, pin: String, folder: String) {
-    crate::nearby::spawn(hwnd, shared, pin, folder);
+/// Discover LocalSend devices and, when `receive` is set, accept incoming transfers on the
+/// LocalSend port (see `nearby.rs`).
+pub fn spawn_nearby(hwnd: HANDLE, shared: Arc<Mutex<crate::nearby::Shared>>, pin: String, folder: String, receive: bool) {
+    crate::nearby::spawn(hwnd, shared, pin, folder, receive);
+}
+
+/// Starts accepting incoming transfers on a discovery run that was started with `receive: false`.
+pub fn start_nearby_receiving(hwnd: HANDLE, shared: Arc<Mutex<crate::nearby::Shared>>) {
+    crate::nearby::start_receiving(hwnd, shared);
 }
 
 // ------------------------------------------------------------------ Google
@@ -1289,13 +1301,24 @@ fn google_access_token(client_id: &str, secret: &str) -> Option<String> {
     Some(tokens.access)
 }
 
-fn fetch_google_events(client_id: &str, secret: &str) -> Option<Vec<agenda::Event>> {
+/// Read the account's calendar list on a short-lived thread; the result goes to the agenda inbox
+/// (`calendars`) and the UI thread is poked. A failed read leaves the previous list in place.
+pub fn spawn_calendar_list(hwnd: HANDLE, inbox: Arc<Mutex<agenda::Inbox>>, client_id: String, secret: String) {
+    let _ = std::thread::Builder::new().name("calendar-list".into()).stack_size(256 * 1024).spawn(move || {
+        if let Some(list) = fetch_calendar_list(&client_id, &secret) {
+            inbox.lock().unwrap_or_else(|e| e.into_inner()).calendars = Some(list);
+            unsafe { PostMessageW(hwnd, WM_APP_AGENDA, 0, 0) };
+        }
+    });
+}
+
+fn fetch_calendar_list(client_id: &str, secret: &str) -> Option<Vec<(String, String)>> {
     if client_id.is_empty() || secret.is_empty() {
         return None;
     }
     let token = google_access_token(client_id, secret)?;
     let headers = format!("Authorization: Bearer {token}\r\n");
-    let (status, body) = http_request("GET", google::API_HOST, &google::events_path(now_secs() as i64), &headers, &[], 4 * agenda::MAX_BYTES)?;
+    let (status, body) = http_request("GET", google::API_HOST, google::CALENDAR_LIST_PATH, &headers, &[], HTTP_MAX_BODY)?;
     if status == 401 {
         *GOOGLE_ACCESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return None;
@@ -1303,7 +1326,37 @@ fn fetch_google_events(client_id: &str, secret: &str) -> Option<Vec<agenda::Even
     if status != 200 {
         return None;
     }
-    google::parse_events(&String::from_utf8_lossy(&body), local_utc_offset())
+    google::parse_calendar_list(&String::from_utf8_lossy(&body))
+}
+
+/// Events of every calendar in `calendars`. One failing calendar fails the whole read, so the
+/// Agenda tab shows the error instead of quietly missing part of the schedule.
+fn fetch_google_events(client_id: &str, secret: &str, calendars: &[String]) -> Option<Vec<agenda::Event>> {
+    if client_id.is_empty() || secret.is_empty() {
+        return None;
+    }
+    let token = google_access_token(client_id, secret)?;
+    let headers = format!("Authorization: Bearer {token}\r\n");
+    let mut events = Vec::new();
+    for calendar in calendars {
+        let (status, body) = http_request(
+            "GET",
+            google::API_HOST,
+            &google::events_path(now_secs() as i64, calendar),
+            &headers,
+            &[],
+            4 * agenda::MAX_BYTES,
+        )?;
+        if status == 401 {
+            *GOOGLE_ACCESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return None;
+        }
+        if status != 200 {
+            return None;
+        }
+        events.extend(google::parse_events(&String::from_utf8_lossy(&body), local_utc_offset())?);
+    }
+    Some(events)
 }
 
 /// A random URL-safe string of `len` characters (std's per-process random hash keys, mixed with

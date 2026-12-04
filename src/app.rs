@@ -150,6 +150,8 @@ pub struct App {
     /// Digits typed into the rail's PIN field while a receiver asks for one.
     pin_input: String,
     nearby_started: bool,
+    /// Whether the worker's TCP listener (incoming transfers) has been started.
+    nearby_receiving: bool,
     /// While a shelf tile is held: the device row under the pointer, if any.
     tile_drag_to: Option<usize>,
     /// Device row under an external file drag.
@@ -242,6 +244,10 @@ pub struct App {
     agenda_ok: Option<u64>,
     agenda_try: Option<u64>,
     agenda_busy: bool,
+    /// A refresh was requested while a fetch was running; it runs as soon as that fetch returns.
+    agenda_queued: bool,
+    /// Unix seconds of the last calendar-list read started from the Settings Data page.
+    calendars_try: u64,
     agenda_failed: bool,
     /// Start times (unix) of events already announced.
     agenda_alerted: Vec<i64>,
@@ -390,6 +396,7 @@ impl App {
             nearby_pin: String::new(),
             pin_input: String::new(),
             nearby_started: false,
+            nearby_receiving: false,
             tile_drag_to: None,
             drag_device: None,
             media: MediaView::new(),
@@ -458,6 +465,8 @@ impl App {
             agenda_ok: None,
             agenda_try: None,
             agenda_busy: false,
+            agenda_queued: false,
+            calendars_try: 0,
             agenda_failed: false,
             agenda_alerted: Vec::new(),
             agenda_alert_at: None,
@@ -507,9 +516,12 @@ impl App {
         if !app.cfg.setup_done {
             app.start_setup();
         }
-        // Discovery and the receive server run even before the Shelf tab is opened, so files can
-        // arrive while the island is collapsed.
-        app.ensure_nearby();
+        // Discovery (and, if the setting is on, the receive server) run even before the Shelf tab
+        // is opened, so files can arrive while the island is collapsed. With the setting off,
+        // nothing nearby-related starts until the Shelf tab is shown or a launcher send is typed.
+        if app.cfg.nearby_receive {
+            app.ensure_nearby();
+        }
         Some(app)
     }
 
@@ -918,8 +930,28 @@ impl App {
         self.sounds.event(bit, s, now);
     }
 
+    /// Refresh the account's calendar list for the Data page's calendar switches. Throttled to one
+    /// read per five minutes, and only when a Google calendar is in use.
+    fn ensure_calendars(&mut self) {
+        if agenda::source_of(&self.cfg.agenda_source) != agenda::Source::Google {
+            return;
+        }
+        let Some((id, secret)) = google::credentials(&self.cfg.google_client_id, &self.cfg.google_client_secret) else {
+            return;
+        };
+        let t = unix_now();
+        if t.saturating_sub(self.calendars_try) < 300 {
+            return;
+        }
+        self.calendars_try = t;
+        win::spawn_calendar_list(self.win.hwnd, self.inbox.clone(), id, secret);
+    }
+
     /// Open a Settings category (`None` = back to the cards) from the top.
     fn open_settings_cat(&mut self, cat: Option<settings::Cat>) {
+        if cat == Some(settings::Cat::Data) {
+            self.ensure_calendars();
+        }
         self.settings_cat = cat;
         self.edit_setting = None;
         self.sscroll_target = 0.0;
@@ -990,7 +1022,13 @@ impl App {
     /// is younger than `max_age` seconds.
     fn ensure_agenda(&mut self, max_age: u64) {
         let source = agenda::source_of(&self.cfg.agenda_source);
-        if source == agenda::Source::None || self.agenda_busy {
+        if source == agenda::Source::None {
+            return;
+        }
+        if self.agenda_busy {
+            // Dropping this request would leave a stale failure on screen (e.g. a read started
+            // before sign-in); run it once the running fetch has answered instead.
+            self.agenda_queued = true;
             return;
         }
         let t = unix_now();
@@ -1006,6 +1044,7 @@ impl App {
             self.inbox.clone(),
             source,
             google::credentials(&self.cfg.google_client_id, &self.cfg.google_client_secret).unwrap_or_default(),
+            google::calendar_ids(&self.cfg.google_calendars),
         );
     }
 
@@ -1186,11 +1225,18 @@ impl App {
 
     /// A calendar or weather fetch finished.
     fn on_agenda_data(&mut self, now: Instant) {
-        let (cal, wx) = {
+        let (cal, wx, cals) = {
             let mut inbox = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
-            (inbox.agenda.take(), inbox.weather.take())
+            (inbox.agenda.take(), inbox.weather.take(), inbox.calendars.take())
         };
         let t = unix_now();
+        if let Some(list) = cals {
+            if list != self.cfg.google_calendar_list {
+                self.cfg.google_calendar_list = list;
+                config::save(&self.cfg);
+                self.dirty = true;
+            }
+        }
         if let Some(result) = cal {
             self.agenda_busy = false;
             match result {
@@ -1209,6 +1255,10 @@ impl App {
             self.agenda_rows_min = u64::MAX;
             self.update_agenda_alert(now);
             self.dirty = true;
+            if std::mem::take(&mut self.agenda_queued) {
+                self.agenda_try = None;
+                self.ensure_agenda(0);
+            }
         }
         if let Some(result) = wx {
             self.weather_busy = false;
@@ -1990,19 +2040,23 @@ impl App {
     }
 
     // ----------------------------------------------------------------- nearby
-    /// Start the LocalSend worker the first time the Shelf tab is shown. It also receives, so
-    /// the worker is started from the first expansion rather than only when a transfer starts.
+    /// Start the LocalSend worker the first time it's needed (Shelf tab shown, or a launcher
+    /// "send" lookup). Incoming transfers are only accepted when "Accept incoming files" is on,
+    /// so a fresh install with the setting off keeps no socket open and no idle thread running
+    /// until the person opts in.
     fn ensure_nearby(&mut self) {
         self.on_nearby();
         if self.nearby_started {
             return;
         }
         self.nearby_started = true;
+        self.nearby_receiving = self.cfg.nearby_receive;
         win::spawn_nearby(
             self.win.hwnd,
             self.nearby_shared.clone(),
             self.cfg.nearby_pin.clone(),
             self.cfg.nearby_folder.clone(),
+            self.cfg.nearby_receive,
         );
     }
 
@@ -2674,6 +2728,7 @@ impl App {
         if self.cfg.agenda_source != old.agenda_source
             || self.cfg.google_client_id != old.google_client_id
             || self.cfg.google_client_secret != old.google_client_secret
+            || self.cfg.google_calendars != old.google_calendars
         {
             self.agenda_ok = None;
             self.agenda_try = None;
@@ -2691,6 +2746,21 @@ impl App {
         if self.cfg.agenda_days != old.agenda_days || self.cfg.clock_24h != old.clock_24h || self.cfg.week_start != old.week_start {
             self.agenda_rows_min = u64::MAX;
             self.agenda_view_min = u64::MAX;
+        }
+        // Switching the toggle on mid-session starts the listener on the worker that's already
+        // running (or starts discovery too, if nothing was running yet). Switching it off again
+        // only stops new transfers from being accepted after a restart: the worker has no
+        // "stop listening" call, since the socket is cheap to keep and the alternative is a second
+        // discovery/announce thread to tear down and recreate.
+        if self.cfg.nearby_receive && !old.nearby_receive {
+            if self.nearby_started {
+                if !self.nearby_receiving {
+                    self.nearby_receiving = true;
+                    win::start_nearby_receiving(self.win.hwnd, self.nearby_shared.clone());
+                }
+            } else {
+                self.ensure_nearby();
+            }
         }
         let c = &self.cfg;
         self.clip.set_cap(c.history_size);
@@ -3027,6 +3097,12 @@ impl App {
     /// did not change (late results), so a selection the user made stays.
     fn refresh_launcher(&mut self, keep: bool) {
         let q = self.launcher.query().to_string();
+        if let launcher::Query::Command(c) = launcher::parse_query(&q) {
+            let word = c.trim().split_once(char::is_whitespace).map_or(c.trim(), |(w, _)| w);
+            if word.eq_ignore_ascii_case("send") {
+                self.ensure_nearby();
+            }
+        }
         let clips: Vec<(usize, String)> = match launcher::parse_query(&q) {
             launcher::Query::Search(t) => self
                 .clip
@@ -3042,6 +3118,9 @@ impl App {
             None if self.lau_rates_loading => RateStatus::Loading,
             None => RateStatus::Unavailable,
         };
+        let nearby_aliases: Vec<String> = self.nearby.iter().map(|d| d.alias.clone()).collect();
+        let shelf_files: Vec<(String, String)> =
+            self.shelf.items().iter().filter(|it| !it.dir).map(|it| (it.name.clone(), it.path.clone())).collect();
         let sources = launcher::Sources {
             apps: &self.lau_apps,
             files: &self.lau_files,
@@ -3054,6 +3133,8 @@ impl App {
             rates,
             shortcuts: &self.cfg.shortcuts,
             also: &self.cfg.currency_also,
+            nearby: &nearby_aliases,
+            shelf_files: &shelf_files,
         };
         let items = launcher::build_items(&q, &sources);
         self.launcher.set_items(items, keep);
@@ -3244,6 +3325,12 @@ impl App {
             A::PasteText(text) => {
                 self.close_launcher(true);
                 self.paste_text(text, now);
+            }
+            A::SendNearby(alias, path) => {
+                self.close_launcher(true);
+                if let Some(d) = self.nearby.iter().position(|dev| dev.alias == alias) {
+                    self.nearby_send_paths(vec![path], d);
+                }
             }
         }
     }

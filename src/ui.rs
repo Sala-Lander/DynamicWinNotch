@@ -1099,7 +1099,7 @@ fn draw_expanded(cv: &mut Canvas, sc: &Scene, a: f32) -> bool {
         let act = 1.0 - (sc.tab_pos - i as f32).abs().min(1.0);
         let hov = if matches!(sc.hover, Hit::Tab(j) if j == i) { 1.0 } else { 0.0 };
         let alpha = (0.45 + 0.55 * act + 0.25 * hov * (1.0 - act)).min(1.0) * a;
-        cv.text_centered(tab.short(), r.cx(), r.y + 16.0, 10.0, Weight::Semibold, WHITE, alpha);
+        draw_tab_icon(cv, *tab, r.cx(), r.cy(), alpha);
     }
 
     draw_pin(cv, g.pin, sc.pinned, sc.hover == Hit::Pin, sc.accent, a);
@@ -2174,7 +2174,100 @@ fn page_settings(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
     }
 }
 
-/// Home page: six category cards with a live one-line summary each.
+/// The tab-strip icon of a tab, stroked in white (the highlighted tab is brighter via `alpha`).
+fn draw_tab_icon(cv: &mut Canvas, tab: Tab, cx: f32, cy: f32, alpha: f32) {
+    let ink = white(alpha);
+    let stroke = |cv: &mut Canvas, p| {
+        if let Some(p) = p {
+            cv.stroke(&p, 1.4, ink, true);
+        }
+    };
+    match tab {
+        Tab::Media => stroke(cv, gfx::poly(&[(cx - 3.5, cy - 5.0), (cx + 4.5, cy), (cx - 3.5, cy + 5.0)])),
+        Tab::Clipboard => {
+            stroke(cv, gfx::rrect(Rect::new(cx - 4.5, cy - 4.0, 9.0, 10.0), 2.0));
+            stroke(cv, gfx::rrect(Rect::new(cx - 2.2, cy - 6.0, 4.4, 3.0), 1.0));
+            stroke(cv, gfx::polyline(&[(cx - 2.5, cy + 0.5), (cx + 2.5, cy + 0.5)]));
+            stroke(cv, gfx::polyline(&[(cx - 2.5, cy + 3.0), (cx + 2.5, cy + 3.0)]));
+        }
+        Tab::System => {
+            for (y, knob) in [(cy - 4.5, cx - 3.0), (cy, cx + 3.0), (cy + 4.5, cx - 1.5)] {
+                stroke(cv, gfx::polyline(&[(cx - 6.0, y), (cx + 6.0, y)]));
+                cv.fill_circle(knob, y, 1.9, ink);
+            }
+        }
+        Tab::Timer => {
+            stroke(cv, gfx::circle(cx, cy, 6.0));
+            stroke(cv, gfx::polyline(&[(cx, cy - 3.5), (cx, cy), (cx + 2.5, cy + 1.0)]));
+        }
+        Tab::Tasks => {
+            stroke(cv, gfx::circle(cx, cy, 6.5));
+            stroke(cv, gfx::polyline(&[(cx - 3.0, cy), (cx - 0.8, cy + 2.2), (cx + 3.2, cy - 2.4)]));
+        }
+        Tab::Agenda => {
+            stroke(cv, gfx::rrect(Rect::new(cx - 6.0, cy - 5.0, 12.0, 11.0), 2.0));
+            stroke(cv, gfx::polyline(&[(cx - 6.0, cy - 1.5), (cx + 6.0, cy - 1.5)]));
+            stroke(cv, gfx::polyline(&[(cx - 2.5, cy - 7.0), (cx - 2.5, cy - 3.5)]));
+            stroke(cv, gfx::polyline(&[(cx + 2.5, cy - 7.0), (cx + 2.5, cy - 3.5)]));
+        }
+        Tab::Shelf => stroke(
+            cv,
+            gfx::poly(&[(cx - 6.5, cy - 4.0), (cx - 2.0, cy - 4.0), (cx - 0.5, cy - 2.2), (cx + 6.5, cy - 2.2), (cx + 6.5, cy + 4.5), (cx - 6.5, cy + 4.5)]),
+        ),
+        Tab::Settings => {
+            stroke(cv, gfx::circle(cx, cy, 4.0));
+            cv.fill_circle(cx, cy, 1.2, ink);
+            for k in 0..8 {
+                let t = k as f32 * std::f32::consts::FRAC_PI_4;
+                stroke(cv, gfx::polyline(&[(cx + 5.2 * t.cos(), cy + 5.2 * t.sin()), (cx + 6.8 * t.cos(), cy + 6.8 * t.sin())]));
+            }
+        }
+    }
+}
+
+/// One icon per settings category, drawn with primitives in the accent colour, centred on `(cx, cy)`.
+fn draw_cat_icon(cv: &mut Canvas, cat: settings::Cat, cx: f32, cy: f32, accent: (u8, u8, u8), a: f32) {
+    use crate::settings::Cat;
+    match cat {
+        Cat::Look => {
+            cv.fill_circle(cx, cy, 7.0, rgba(accent, a));
+            cv.fill_circle(cx - 1.5, cy - 1.5, 2.4, white(0.9 * a));
+        }
+        Cat::General => {
+            for (y, knob) in [(cy - 5.0, cx - 4.0), (cy, cx + 3.0), (cy + 5.0, cx - 1.0)] {
+                cv.fill_rrect(Rect::new(cx - 7.0, y - 0.75, 14.0, 1.5), 0.75, white(0.6 * a));
+                cv.fill_circle(knob, y, 2.2, rgba(accent, a));
+            }
+        }
+        Cat::Peeks => {
+            for (dx, dy) in [(-4.5, -4.5), (0.5, -4.5), (-4.5, 0.5), (0.5, 0.5)] {
+                cv.fill_rrect(Rect::new(cx + dx, cy + dy, 4.0, 4.0), 1.2, rgba(accent, a));
+            }
+        }
+        Cat::Sounds => {
+            if let Some(body) = gfx::poly(&[
+                (cx - 7.0, cy - 2.5),
+                (cx - 3.5, cy - 2.5),
+                (cx + 0.5, cy - 6.0),
+                (cx + 0.5, cy + 6.0),
+                (cx - 3.5, cy + 2.5),
+                (cx - 7.0, cy + 2.5),
+            ]) {
+                cv.fill(&body, white(0.9 * a));
+            }
+            if let Some(wave) = gfx::arc_path(cx + 0.5, cy, 4.5, -0.9, 1.8) {
+                cv.stroke(&wave, 1.6, rgba(accent, a), true);
+            }
+        }
+        Cat::Focus => {
+            cv.fill_circle(cx, cy, 7.0, rgba(accent, a));
+            cv.fill_circle(cx + 3.5, cy - 2.5, 6.0, rgba((14, 16, 22), a));
+        }
+        Cat::Data => draw_clip_icon(cv, cx, cy, a, accent),
+    }
+}
+
+/// Home page: six category cards, each with an icon tile, its title and a live one-line summary.
 fn settings_home(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
     let c = sc.geo.content;
     for (i, cat) in settings::Cat::ALL.iter().enumerate() {
@@ -2183,10 +2276,11 @@ fn settings_home(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
         let hov = matches!(sc.hover, Hit::Cat(j) if j as usize == i);
         cv.fill_rrect(r, 14.0, white((if hov { 0.13 } else { 0.07 }) * a));
         cv.clip_rect(r);
-        cv.fill_rrect(Rect::new(r.x + 10.0, r.y + 8.0, 16.0, 16.0), 5.0, rgba(sc.accent, 0.9 * a));
-        cv.text("\u{203a}", r.right() - 16.0, r.y + 20.0, 15.0, Weight::Regular, WHITE, (if hov { 0.7 } else { 0.35 }) * a);
-        cv.text(cat.title(), r.x + 10.0, r.y + 36.0, 12.5, Weight::Semibold, WHITE, 0.95 * a);
-        cv.text(&settings::summary(*cat, sc.cfg), r.x + 10.0, r.y + 47.5, 10.5, Weight::Regular, WHITE, 0.5 * a);
+        let tile = Rect::new(r.x + 8.0, r.cy() - 14.0, 28.0, 28.0);
+        cv.fill_rrect(tile, 9.0, rgba(sc.accent, (if hov { 0.28 } else { 0.16 }) * a));
+        draw_cat_icon(cv, *cat, tile.cx(), tile.cy(), sc.accent, a);
+        cv.text(cat.title(), r.x + 44.0, r.y + 22.0, 11.5, Weight::Semibold, WHITE, 0.95 * a);
+        cv.text(&settings::summary(*cat, sc.cfg), r.x + 44.0, r.y + 37.0, 10.0, Weight::Regular, WHITE, 0.5 * a);
         cv.unclip_rect();
     }
 }
@@ -2235,7 +2329,7 @@ fn settings_list(cv: &mut Canvas, sc: &Scene, page: &settings::Page, ox: f32, a:
         }
         cv.text(row.label, c.x + ox + 8.0, y + 18.5, 12.5, Weight::Regular, WHITE, 0.88 * a);
 
-        let (rects, n) = settings::sub_rects(row.ctl, right, y);
+        let (rects, n) = settings::sub_rects_with(row.ctl, page.chips, right, y);
         let hov_sub = |k: usize| matches!(sc.hover, Hit::Set(j, s) if j == i && s as usize == k);
         match row.ctl {
             Ctl::Toggle => {
@@ -2262,6 +2356,31 @@ fn settings_list(cv: &mut Canvas, sc: &Scene, page: &settings::Page, ox: f32, a:
                     }
                     let al = if is_sel { 1.0 } else if hov_sub(k) { 0.85 } else { 0.5 };
                     cv.text_centered(labels[k], r.cx(), r.y + 14.5, 11.5, Weight::Semibold, WHITE, al * a);
+                }
+            }
+            Ctl::Calendars => {
+                if n > 0 {
+                    let whole = Rect::new(rects[0].x, rects[0].y, rects[n - 1].right() - rects[0].x, rects[0].h);
+                    cv.fill_rrect(whole, 10.0, white(0.08 * a));
+                }
+                for k in 0..n {
+                    let r = rects[k];
+                    let on = settings::chip_on(row.id, sc.cfg, k);
+                    if on {
+                        cv.fill_rrect(r.inflate(-2.0), 8.0, rgba(sc.accent, 0.85 * a));
+                    } else if hov_sub(k) {
+                        cv.fill_rrect(r.inflate(-2.0), 8.0, white(0.10 * a));
+                    }
+                    let al = if on {
+                        1.0
+                    } else if hov_sub(k) {
+                        0.85
+                    } else {
+                        0.5
+                    };
+                    let name = sc.cfg.google_calendar_list.get(k).map_or("", |(_, name)| name.as_str());
+                    let shown = cv.fit(name, 11.0, Weight::Semibold, r.w - 8.0);
+                    cv.text_centered(&shown, r.cx(), r.y + 14.5, 11.0, Weight::Semibold, WHITE, al * a);
                 }
             }
             Ctl::Chips(labels) => {

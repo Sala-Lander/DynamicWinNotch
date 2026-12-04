@@ -105,6 +105,19 @@ pub fn poly(pts: &[(f32, f32)]) -> Option<Path> {
     pb.finish()
 }
 
+/// Open polyline through the given points (stroke only; it is not closed).
+pub fn polyline(pts: &[(f32, f32)]) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    for (i, &(x, y)) in pts.iter().enumerate() {
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    pb.finish()
+}
+
 // ------------------------------------------------------------------ images
 /// Area-average resample of premultiplied RGBA. Good quality for the big downscales we do on album art.
 pub fn resample_box(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {

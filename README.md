@@ -52,7 +52,7 @@ On the first start (and whenever `setup_done = 0` in `config.ini`, or after tray
 
   The Agenda tab's **Connect Google** button opens this same step directly, and starts the browser sign-in right away when credentials are already in place - no tray menu needed.
 
-  A manually entered client is stored as `google_client_id` / `google_client_secret` in `config.ini` and always takes priority over a bundled one; the refresh token lives in `google.txt` beside it (delete that file to sign out). `agenda_source` becomes `google`. Apps of a project in "Testing" state must be re-approved by Google every 7 days; publish the consent screen to avoid that. Only the primary calendar is read, 35 days back to 100 days ahead.
+  A manually entered client is stored as `google_client_id` / `google_client_secret` in `config.ini` and always takes priority over a bundled one; the refresh token lives in `google.txt` beside it (delete that file to sign out). `agenda_source` becomes `google`. Apps of a project in "Testing" state must be re-approved by Google every 7 days; publish the consent screen to avoid that. Events are read from 35 days back to 100 days ahead. **Which calendars** is chosen in Settings > **Data**: the switches list every calendar the account has (your own, shared or family calendars), fetched when that page opens (at most every five minutes). Each switch adds or removes that calendar from the agenda; the last one left on cannot be switched off. The choice is stored as `google_calendars` (comma-separated calendar IDs, `primary` is your own) and the list of names as `google_calendar_list` in `config.ini`.
 
   **Bundled Google client.** To ship a build where users never touch Google Cloud at all, set `NOTCH_GOOGLE_CLIENT_ID` and `NOTCH_GOOGLE_CLIENT_SECRET` as environment variables before `cargo build` (they're baked in with `option_env!`, so a build made without them falls back to the manual flow above exactly as before). This is a normal "Desktop app" OAuth client from the steps above, created once by whoever builds and distributes the app; end users only ever see "Sign in with Google".
 
@@ -218,7 +218,10 @@ Notch Island speaks LocalSend v2: it listens for announcements on `224.0.0.167:5
 (`prepare-upload` / `upload` from the phone). A folder dropped on a device row is sent as the files
 inside it, with their sub-paths kept.
 
-**Receiving.** Files sent to this computer are answered by the island itself. A transfer is shown
+**Receiving.** Off by default: the app discovers and announces itself for sending, but does not
+listen for incoming transfers until **Accept incoming files** (`nearby_receive`) is switched on in
+**Settings → Data**. Turning it on starts the listener right away; turning it back off takes effect
+after a restart. With it on, files sent to this computer are answered by the island itself. A transfer is shown
 before anything is written: the sender, the number of files and their size, with **Accept** and
 **Decline**. Nothing is saved before Accept; Decline, closing the island or ignoring the card for a
 minute refuses the transfer. After accepting, each transfer gets its own folder and that folder
@@ -250,6 +253,12 @@ the rail header is the total found.
 |---|---|---|
 | Receive folder (`nearby_folder`) | `Downloads\Notch Island` | Where received transfers are written, one subfolder per transfer. |
 | Receive PIN (`nearby_pin`) | empty | Digits a sender has to type before this device accepts a transfer. Empty = open to the local network. |
+| Accept incoming files (`nearby_receive`) | off | Starts the listener that accepts incoming transfers; off keeps the app send-only and the listening socket closed. |
+
+**Launcher.** `send <device> <file>` sends a shelf file to a nearby device without opening the Shelf
+tab: type `send` for a hint, `send anna` to see her as a target, then a file fragment to match it
+against the shelf's files. Typing `send` starts discovery in the background if it had not started yet,
+so a device list is ready even on a fresh launch.
 
 ## How it stays light
 
