@@ -1007,6 +1007,8 @@ struct Slot {
     /// Relative name, already sanitised (`folder/file.txt`).
     name: String,
     size: u64,
+    /// SHA-256 the sender announced in `prepare-upload` (lowercase hex), when it sent one.
+    sha256: Option<String>,
     token: String,
     done: bool,
 }
@@ -1022,6 +1024,10 @@ struct Request {
     method: String,
     path: String,
     len: usize,
+    /// `Transfer-Encoding: chunked`: `len` says nothing, the body is chunk-framed.
+    chunked: bool,
+    /// `Expect: 100-continue`: the sender waits for a `100 Continue` before the body.
+    expect_continue: bool,
     pin: String,
 }
 
@@ -1033,6 +1039,8 @@ impl Request {
         let method = first.next()?.to_ascii_uppercase();
         let path = first.next()?.to_string();
         let mut len = 0usize;
+        let mut chunked = false;
+        let mut expect_continue = false;
         let mut pin = String::new();
         for line in lines {
             if line.is_empty() {
@@ -1041,11 +1049,13 @@ impl Request {
             let Some((k, v)) = line.split_once(':') else { continue };
             match k.trim().to_ascii_lowercase().as_str() {
                 "content-length" => len = v.trim().parse().unwrap_or(0),
+                "transfer-encoding" => chunked = v.to_ascii_lowercase().contains("chunked"),
+                "expect" => expect_continue = v.trim().eq_ignore_ascii_case("100-continue"),
                 "x-pin" => pin = v.trim().to_string(),
                 _ => {}
             }
         }
-        Some(Request { method, path, len, pin })
+        Some(Request { method, path, len, chunked, expect_continue, pin })
     }
 }
 
@@ -1131,6 +1141,12 @@ fn serve<S: Read + Write>(
     let Some(req) = Request::parse(&head) else {
         return respond(s, 400, "{\"message\":\"Bad request\"}");
     };
+    if req.expect_continue {
+        // Streamed uploads may announce `Expect: 100-continue` and wait for this before the first
+        // body byte; without it the sender can stall until it gives up.
+        s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        s.flush()?;
+    }
     let path = req.path.split('?').next().unwrap_or("/").to_string();
     if path == "/api/localsend/v2/upload" {
         return upload(s, &req, sessions, shared, hwnd);
@@ -1205,8 +1221,14 @@ fn prepare(
             continue;
         }
         let size = f.get("size").and_then(|v| v.num()).map(|n| n.max(0.0) as u64).unwrap_or(0);
+        // v2.2 may announce the file's SHA-256; it lets the upload be verified instead of trusted.
+        let sha256 = f
+            .get("sha256")
+            .and_then(|v| v.str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         let token = token(seed, files.len());
-        files.insert(id.clone(), Slot { name, size, token, done: false });
+        files.insert(id.clone(), Slot { name, size, sha256, token, done: false });
     }
     if files.is_empty() {
         return (400, "{\"message\":\"Bad request\"}".to_string());
@@ -1244,8 +1266,14 @@ fn prepare(
     if answer != Some(true) {
         return (403, "{\"message\":\"Declined\"}".to_string());
     }
-    let folder = crate::shelf::unique_name(&|n| base.join(n).exists(), &safe_component(from));
-    let dir = base.join(folder);
+    // One folder per device: a later transfer from the same phone lands in the folder that device
+    // already used, instead of piling up "iPhone (2)", "iPhone (3)"… every time.
+    let device = safe_component(from);
+    let mut dir = base.join(&device);
+    if dir.exists() && !dir.is_dir() {
+        // A plain file is squatting on the name: fall back to a free one instead of failing.
+        dir = base.join(crate::shelf::unique_name(&|n| base.join(n).exists(), &device));
+    }
     if std::fs::create_dir_all(&dir).is_err() {
         return (500, "{\"message\":\"Can't save here\"}".to_string());
     }
@@ -1290,11 +1318,13 @@ fn upload<S: Read + Write>(
         let before: u64 = sess.files.values().filter(|f| f.done).map(|f| f.size).sum();
         (sess.from.clone(), sess.dir.clone(), slot.clone(), total, before)
     };
-    // Phones sometimes announce a size that differs from the bytes they send (a cloud-backed or
-    // just-edited photo). The length that actually arrives is what gets saved and counted.
-    let slot = Slot { size: req.len as u64, ..slot };
+    // The size announced in `prepare-upload` is the truth; `Content-Length` is only this request's
+    // framing. LocalSend 2.x streams uploads with `Transfer-Encoding: chunked`, so that header can
+    // be missing (0) or differ — trusting it saved zero-byte or truncated files and still answered
+    // 200 OK, which is exactly why received photos opened as "corrupted".
+    let expected = slot.size;
     let mut parts: Vec<&str> = slot.name.split('/').collect();
-    let file_name = parts.pop().unwrap_or("file").to_string();
+    let mut file_name = parts.pop().unwrap_or("file").to_string();
     let mut dest = dir.clone();
     for p in parts {
         dest.push(p);
@@ -1308,38 +1338,51 @@ fn upload<S: Read + Write>(
             return respond(s, 500, "{\"message\":\"Can't save here\"}");
         }
     }
+    // Transfers from one device now share a folder, so a name that is already there gets a free
+    // variant instead of being overwritten — and a failed retry can't delete the earlier copy.
+    if dest.exists() {
+        let parent = dest.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| dir.clone());
+        let free = crate::shelf::unique_name(&|n| parent.join(n).exists(), &file_name);
+        dest.set_file_name(&free);
+        file_name = free;
+    }
     let Ok(mut f) = File::create(&dest) else {
         return respond(s, 500, "{\"message\":\"Can't save here\"}");
     };
-    let mut left = slot.size;
-    let mut done = 0u64;
+    let mut written = 0u64;
+    let mut hasher = Sha256::new();
     let mut last = Instant::now() - Duration::from_secs(1);
     let mut buf = vec![0u8; 64 * 1024];
-    while left > 0 {
-        let want = (left as usize).min(buf.len());
-        let n = s.read(&mut buf[..want])?;
-        if n == 0 {
-            break;
-        }
-        f.write_all(&buf[..n])?;
-        left -= n as u64;
-        done += n as u64;
-        if last.elapsed() >= Duration::from_millis(120) || left == 0 {
-            last = Instant::now();
-            {
-                let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
-                g.incoming = Some(Incoming {
-                    from: from.clone(),
-                    name: file_name.clone(),
-                    done: before + done,
-                    total,
-                });
+    let copied = {
+        let mut sink = |bytes: &[u8]| -> std::io::Result<()> {
+            hasher.update(bytes);
+            written += bytes.len() as u64;
+            if written > MAX_RECEIVE_BYTES {
+                return Err(invalid_data("upload too large"));
             }
-            unsafe { PostMessageW(hwnd, WM_APP_NEARBY, 0, 0) };
+            if last.elapsed() >= Duration::from_millis(120) || written == expected {
+                last = Instant::now();
+                {
+                    let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    g.incoming = Some(Incoming {
+                        from: from.clone(),
+                        name: file_name.clone(),
+                        done: before + written,
+                        total,
+                    });
+                }
+                unsafe { PostMessageW(hwnd, WM_APP_NEARBY, 0, 0) };
+            }
+            Ok(())
+        };
+        if req.chunked {
+            copy_chunked(s, &mut f, &mut buf, &mut sink)
+        } else {
+            copy_exact(s, &mut f, req.len as u64, &mut buf, &mut sink)
         }
-    }
+    };
     let _ = f.flush();
-    if left != 0 {
+    if copied.is_err() || written != expected {
         let _ = std::fs::remove_file(&dest);
         {
             let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -1347,6 +1390,18 @@ fn upload<S: Read + Write>(
         }
         unsafe { PostMessageW(hwnd, WM_APP_NEARBY, 0, 0) };
         return respond(s, 422, "{\"message\":\"Incomplete\"}");
+    }
+    if let Some(want) = slot.sha256.as_deref() {
+        let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if !got.eq_ignore_ascii_case(want) {
+            let _ = std::fs::remove_file(&dest);
+            {
+                let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+                g.incoming = None;
+            }
+            unsafe { PostMessageW(hwnd, WM_APP_NEARBY, 0, 0) };
+            return respond(s, 422, "{\"message\":\"Checksum mismatch\"}");
+        }
     }
     let all = {
         let mut g = sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -1414,6 +1469,104 @@ fn read_body<S: Read>(s: &mut S, len: usize) -> std::io::Result<Vec<u8>> {
     }
     body.truncate(got);
     Ok(body)
+}
+
+fn invalid_data(msg: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, msg.to_string())
+}
+
+/// One CRLF-terminated HTTP line, without the terminator. `None` means the peer closed.
+fn read_line<S: Read>(s: &mut S, max: usize) -> std::io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    let mut b = [0u8; 1];
+    loop {
+        match s.read(&mut b) {
+            Ok(0) => return Ok(None),
+            Ok(_) => {
+                if b[0] == b'\n' {
+                    if line.last() == Some(&b'\r') {
+                        line.pop();
+                    }
+                    return Ok(Some(line));
+                }
+                line.push(b[0]);
+                if line.len() > max {
+                    return Err(invalid_data("line too long"));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Decode an HTTP/1.1 `Transfer-Encoding: chunked` body into `w`, handing every written slice to
+/// `sink`. LocalSend 2.x streams uploads without `Content-Length`, so this is the normal path.
+fn copy_chunked<S: Read, W: Write>(
+    s: &mut S,
+    w: &mut W,
+    buf: &mut [u8],
+    sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+) -> std::io::Result<u64> {
+    let mut total = 0u64;
+    loop {
+        let Some(line) = read_line(s, 1024)? else {
+            return Err(invalid_data("upload ended mid-chunk"));
+        };
+        // A chunk line may carry extensions after `;` (`1a;name=value`).
+        let size = line.split(|b| *b == b';').next().unwrap_or(&line);
+        let size = std::str::from_utf8(size).map_err(|_| invalid_data("bad chunk size"))?;
+        let size = usize::from_str_radix(size.trim(), 16).map_err(|_| invalid_data("bad chunk size"))?;
+        if size == 0 {
+            // Trailer section; an empty line ends the body.
+            while let Some(line) = read_line(s, 8 * 1024)? {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            return Ok(total);
+        }
+        let mut left = size;
+        while left > 0 {
+            let want = left.min(buf.len());
+            let n = s.read(&mut buf[..want])?;
+            if n == 0 {
+                return Err(invalid_data("upload ended mid-chunk"));
+            }
+            w.write_all(&buf[..n])?;
+            sink(&buf[..n])?;
+            total += n as u64;
+            left -= n;
+        }
+        // Every chunk's data is followed by CRLF.
+        match read_line(s, 2)? {
+            Some(line) if line.is_empty() => {}
+            _ => return Err(invalid_data("bad chunk terminator")),
+        }
+    }
+}
+
+/// Copy exactly `len` body bytes (an ordinary `Content-Length` request) into `w`.
+fn copy_exact<S: Read, W: Write>(
+    s: &mut S,
+    w: &mut W,
+    mut len: u64,
+    buf: &mut [u8],
+    sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+) -> std::io::Result<u64> {
+    let mut total = 0u64;
+    while len > 0 {
+        let want = len.min(buf.len() as u64) as usize;
+        let n = s.read(&mut buf[..want])?;
+        if n == 0 {
+            return Err(invalid_data("upload ended early"));
+        }
+        w.write_all(&buf[..n])?;
+        sink(&buf[..n])?;
+        total += n as u64;
+        len -= n as u64;
+    }
+    Ok(total)
 }
 
 fn respond<S: Write>(s: &mut S, status: u16, body: &str) -> std::io::Result<()> {
@@ -1535,4 +1688,54 @@ fn unix_millis() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn decode_chunked(raw: &[u8]) -> std::io::Result<(Vec<u8>, u64)> {
+        let mut s = Cursor::new(raw.to_vec());
+        let mut out = Vec::new();
+        let mut buf = [0u8; 7];
+        let mut reported = 0u64;
+        let total = copy_chunked(&mut s, &mut out, &mut buf, &mut |b: &[u8]| -> std::io::Result<()> {
+            reported += b.len() as u64;
+            Ok(())
+        })?;
+        assert_eq!(total, reported);
+        Ok((out, total))
+    }
+
+    #[test]
+    fn chunked_upload_is_decoded() {
+        let (body, n) = decode_chunked(b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n").unwrap();
+        assert_eq!(body, b"Wikipedia");
+        assert_eq!(n, 9);
+    }
+
+    #[test]
+    fn chunk_extensions_and_trailers_are_ignored() {
+        let (body, n) = decode_chunked(b"4;name=value\r\nWiki\r\n0\r\nX-Sum: 1\r\n\r\n").unwrap();
+        assert_eq!(body, b"Wiki");
+        assert_eq!(n, 4);
+    }
+
+    #[test]
+    fn truncated_or_malformed_chunks_are_errors() {
+        assert!(decode_chunked(b"5\r\nWiki\r\n").is_err());
+        assert!(decode_chunked(b"5\r\nWiki").is_err());
+        assert!(decode_chunked(b"zz\r\n").is_err());
+    }
+
+    #[test]
+    fn content_length_body_is_read_exactly() {
+        let mut s = Cursor::new(b"abcdef".to_vec());
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4];
+        let n = copy_exact(&mut s, &mut out, 6, &mut buf, &mut |_: &[u8]| -> std::io::Result<()> { Ok(()) })
+            .unwrap();
+        assert_eq!((n, out.as_slice()), (6, &b"abcdef"[..]));
+    }
 }
