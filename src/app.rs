@@ -110,6 +110,14 @@ pub struct App {
     gauge: [Spring; 3],
 
     expanded: bool,
+    /// Dev console (`demo`): keep the island open while it drives tabs, so the automatic
+    /// collapse does not fold it between two posts. demo
+    #[cfg(devconsole)]
+    demo_hold: bool,
+    /// Dev console (`demo`): fixed file hits to list instead of the index's, so the Files section
+    /// can be shown where Windows Search returns nothing. demo
+    #[cfg(devconsole)]
+    demo_files: Option<Vec<String>>,
     pinned: bool,
     tab: Tab,
     peek: Option<(PeekInfo, Instant)>,
@@ -376,6 +384,10 @@ impl App {
             press_s: Spring::new(0.0, 520.0, 0.55),
             gauge: [Spring::new(0.0, 110.0, 1.0); 3],
             expanded: false,
+            #[cfg(devconsole)]
+            demo_hold: false,
+            #[cfg(devconsole)]
+            demo_files: None,
             pinned: false,
             tab,
             peek: None,
@@ -731,7 +743,7 @@ impl App {
             let zone = self.geo.pill.inflate(10.0);
             // A transfer waiting for Accept / Decline keeps the island open, even when the
             // pointer is not on it: otherwise the question would disappear unanswered.
-            if self.pinned || self.nearby_ask.is_some() || zone.contains(cx, cy) {
+            if self.pinned || self.nearby_ask.is_some() || self.demo_holding() || zone.contains(cx, cy) {
                 self.leave_since = None;
             } else {
                 let since = *self.leave_since.get_or_insert(now);
@@ -955,6 +967,74 @@ impl App {
         self.expand();
         self.set_tab(Tab::Timer);
         self.dirty = true;
+    }
+
+    /// Whether a running demo holds the island open (always `false` in a normal build). demo
+    #[cfg(devconsole)]
+    fn demo_holding(&self) -> bool {
+        self.demo_hold
+    }
+    #[cfg(not(devconsole))]
+    fn demo_holding(&self) -> bool {
+        false
+    }
+
+    /// Hold the island open / let it go again (dev console): the tab walk must not be cut short by
+    /// the automatic collapse in the pauses between its posts. demo
+    /// Stand in a fixed set of file hits (`demo`), or `None` for the real ones. demo
+    #[cfg(devconsole)]
+    pub(crate) fn demo_set_files(&mut self, files: Option<Vec<String>>) {
+        self.demo_files = files;
+        if self.lau_open {
+            self.refresh_launcher(false);
+        }
+    }
+
+    #[cfg(devconsole)]
+    pub(crate) fn demo_set_hold(&mut self, hold: bool) {
+        self.demo_hold = hold;
+        if hold {
+            self.leave_since = None;
+            self.hover_since = None;
+        }
+        self.dirty = true;
+    }
+
+    /// The launcher from the dev console (`demo`): spring out the search panel, so it can be shown
+    /// without the hotkey and without a keyboard. demo
+    #[cfg(devconsole)]
+    pub(crate) fn demo_launcher_open(&mut self, now: Instant) {
+        self.open_launcher(now);
+    }
+
+    /// Fold the launcher away again and hand the keyboard back. demo
+    #[cfg(devconsole)]
+    pub(crate) fn demo_launcher_close(&mut self) {
+        self.close_launcher(true);
+    }
+
+    /// Type one character into the launcher's field. demo
+    #[cfg(devconsole)]
+    pub(crate) fn demo_launcher_char(&mut self, c: char, now: Instant) {
+        if self.lau_open {
+            self.on_launcher_char(c, now);
+        }
+    }
+
+    /// One navigation key in the launcher (arrows, Tab, Backspace, Esc). Not Enter: a demo may show
+    /// the list, but must never launch, open or paste anything by itself. demo
+    #[cfg(devconsole)]
+    pub(crate) fn demo_launcher_key(&mut self, vk: usize, now: Instant) {
+        if !self.lau_open {
+            return;
+        }
+        let nav = matches!(
+            vk,
+            VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT | VK_TAB | VK_BACK | VK_ESCAPE | VK_NEXT | VK_PRIOR | VK_HOME | VK_END
+        );
+        if nav {
+            self.on_launcher_key(vk, now);
+        }
     }
 
     fn dnd_active(&self) -> bool {
@@ -3271,12 +3351,17 @@ impl App {
             None if self.lau_rates_loading => RateStatus::Loading,
             None => RateStatus::Unavailable,
         };
+        // The dev console can stand in a fixed set, so the Files section shows without an index.
+        #[cfg(devconsole)]
+        let files: &[String] = self.demo_files.as_deref().unwrap_or(&self.lau_files);
+        #[cfg(not(devconsole))]
+        let files: &[String] = &self.lau_files;
         let nearby_aliases: Vec<String> = self.nearby.iter().map(|d| d.alias.clone()).collect();
         let shelf_files: Vec<(String, String)> =
             self.shelf.items().iter().filter(|it| !it.dir).map(|it| (it.name.clone(), it.path.clone())).collect();
         let sources = launcher::Sources {
             apps: &self.lau_apps,
-            files: &self.lau_files,
+            files,
             clips: &clips,
             windows: &self.lau_windows,
             active: self.lau_prev,
