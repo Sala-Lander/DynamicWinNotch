@@ -1,0 +1,171 @@
+# Notch Island
+
+A dynamic-island overlay for the top edge of Windows. A matte-black pill sits at the top centre of the screen. Hover over it, or click it, and it springs open into a small control surface with tabs.
+
+Native Win32 layered window with `tiny-skia` software rendering. No webview, no GPU framework, no polling loop.
+
+## Features
+
+| Tab | What it does |
+|---|---|
+| **Media** | Whatever is playing in any app: cover art, title, artist, seek bar, previous / play-pause / next. |
+| **Clipboard** | History of text, links, colours, files and images, with a search box. Click to copy back, right-click to pin, middle-click to delete. |
+| **System** | CPU, GPU, memory and battery gauges, charge state and live network speed. |
+| **Timer** | Countdown, stopwatch and reminders (up to 5 pending at once). |
+| **Tasks** | Checklist with due times, for example `call Anna due 17:00`. Peeks before a task is due and when it is due. |
+| **Agenda** | Upcoming events from Google Calendar, an `.ics` file or a webcal address, with today's weather. Includes a month planner. |
+| **Shelf** | Files dropped on the notch, dragged out again into other apps. On the right: Nearby devices (LocalSend). |
+| **Settings** | Every option, in six categories. Changes apply immediately and are saved to `config.ini`. |
+
+## Build
+
+Requirements: Windows 10 1809+ or Windows 11, Rust 1.75+ (stable), MSVC build tools.
+
+```
+cargo build --release
+```
+
+- `BUILD.bat` builds `x86_64-pc-windows-msvc`.
+- `config.toml` builds `x86_64-pc-windows-gnu` and needs a mingw-w64 `gcc` on `PATH`.
+
+The result is `target\release\notch-island.exe`, one self-contained file. Fonts are read from `C:\Windows\Fonts`.
+
+`cargo test` runs the unit tests of the pure modules.
+
+**Bundled Google client:** set `NOTCH_GOOGLE_CLIENT_ID` and `NOTCH_GOOGLE_CLIENT_SECRET` before `cargo build`. Builds made with them offer one-click sign-in; builds without them need the manual steps below.
+
+## First run
+
+On first start the island opens a short setup: island and text size, weather location, Google Calendar and notice choices. Every step can be skipped. Run it again from the tray menu (**Run setup**).
+
+- **Location:** "Use my location" reads this PC's position. Windows must allow desktop apps to use location.
+- **Google Calendar:** see the next section.
+
+## Google Calendar
+
+Without a bundled client, create one once (free, no billing needed):
+
+1. Open <https://console.cloud.google.com/> and create a project.
+2. APIs & Services > Library: enable **Google Calendar API**.
+3. APIs & Services > OAuth consent screen: choose External, fill in the app name and your e-mail, and add yourself as a test user. Publish the consent screen so Google does not ask for re-approval every 7 days.
+4. APIs & Services > Credentials > Create credentials > OAuth client ID > **Desktop app**.
+5. Paste the client ID and client secret in the setup (or in `config.ini`), then click **Sign in with Google**.
+
+The refresh token is stored in `google.txt` next to `config.ini`. Delete that file to sign out.
+
+Settings > **Data** > **Which calendars** lists every calendar of the account (own, shared or family). Switch on the ones to show. The last one cannot be switched off. Events are read from 35 days back to 100 days ahead.
+
+## Using it
+
+- **Hover** or **click** the pill to expand. Move away to collapse.
+- **Pin** with the thumbtack, the tray icon (left-click) or **Ctrl+Alt+N**.
+- **Tray menu** (right-click): pin, settings, setup, start with Windows, reload or open config, open sounds folder, quit.
+- **Wheel** over the tab strip switches tabs.
+- **Peeks** briefly widen the pill for track changes, new clipboard items, timers and reminders, battery events, notifications, volume and brightness, Caps Lock and Num Lock, Bluetooth, microphone or camera use, downloads, Wi-Fi and agenda events. A green or orange dot stays visible while the camera or microphone is in use.
+- **Do not disturb** (`dnd` = `off`, `on` or `games`) mutes the non-urgent peeks. Volume, brightness, lock keys, timers and battery stay on.
+- **Full-screen apps:** the island hides, or with `fullscreen_mode = gamebar` it becomes a small click-through bar showing the readouts you choose (FPS, 1 % and 0.1 % lows, frame time, CPU, GPU, RAM, ping, network).
+
+## Launcher
+
+**Ctrl+Alt+Space** (`launcher_hotkey`) opens a search panel. Up / Down / Tab move, **Enter** runs, **Esc** closes.
+
+Sections, in order: **Calculator**, **Apps**, **Files**, **Web**, **Clipboard**. Empty sections are hidden. With an empty query it shows recent apps and files, open windows and the clipboard.
+
+- **Calculator:** `2*(3+4)`, `sqrt(16)+1`. **Conversions:** `5 km in miles`, `72 f to c`, `20 usd in eur`. Currency rates are ECB daily rates, cached for 24 hours.
+- **Web:** "Search Google for ...", open an address, or use a prefix: `yt`, `maps`, `wiki`, `gh`.
+- **Files:** Windows Search index, with a folder scan as fallback. **Tab** on a file row shows Show in folder, Copy path and Open with.
+- **Emoji:** `:fire`. **Windows:** `win chrome` lists and switches open windows.
+- **Notes, tasks, reminders** (start with `>`): `> note buy milk`, `> task call Anna due 17:00`, `> remind 15m stretch`.
+- **Commands** (start with `>`): `timer 5m`, `stopwatch`, `settings`, `lock`, `sleep`, `restart`, `shut down`, `task manager`, `reload config`, `quit`, and more. A bare `>` lists them all.
+- **Send:** `send <device> <file>` sends a shelf file to a nearby device.
+- **Your shortcuts:** `cmd.name = Label | target` lines in `config.ini` (Shortcuts section).
+
+## Agenda
+
+Set the source in Settings or `config.ini`:
+
+- `agenda_source = google`, after signing in, or a path to an `.ics` file, or an https / webcal address.
+- Weather needs `weather_lat` and `weather_lon` (Open-Meteo, no account).
+
+Supported repetition: DAILY and WEEKLY (interval, count, until, exceptions, BYDAY). Other rules show their first event only. A peek appears `agenda_lead_min` minutes before an event. The weather peeks once a day.
+
+Settings: **Agenda range** (7 to 60 days), **Clock** (12 or 24 hour), **Week starts on** (Monday or Sunday). **Month** in the header opens the planner. Click a day to see its events; click the panel to open the full day.
+
+## Shelf
+
+Drag files or folders towards the notch. The Shelf tab opens with a drop area; release to add. Drag a tile out into another app to use it. The shelf only ever **copies** out and never moves or deletes your originals.
+
+- **Keeps** (`shelf_mode`): `links` (path only) or `copies` (private copy, files up to 512 MB).
+- **Clears** (`shelf_expire`): `never`, `1h`, `1d` or `quit`.
+- Up to 24 items. The list survives a restart (`shelf.txt`).
+- **Click** a tile to open it, **x** or middle-click to remove it.
+
+## Nearby (LocalSend)
+
+The right side of the Shelf tab lists phones and computers running [LocalSend](https://localsend.org) on the same Wi-Fi. Drop shelf tiles or dragged files on a device row to send them. Nothing leaves the local network, and no account is needed.
+
+**Receiving** is off by default. Turn on **Settings > Data > Accept incoming files** (`nearby_receive`). Each incoming transfer shows the sender, file count and size, with **Accept** or **Decline**. Nothing is written before Accept.
+
+- Received files go to `Downloads\Notch Island` (`nearby_folder`), one folder per transfer.
+- **PIN** (`nearby_pin`): senders must type this PIN first. Empty means open to the local network.
+- Encryption: HTTPS (LocalSend default) and plain HTTP are both accepted. The app keeps its own certificate in `%APPDATA%\NotchIsland`.
+
+## Sounds
+
+Settings > **Sounds**: master switch, volume, sound pack (`soft`, `glass`, `retro`), UI sounds, event sounds, timer alarm tone and repeat.
+
+**Own sounds:** place a `.wav` file named `tick`, `open`, `close`, `notify`, `power`, `copy`, `bluetooth`, `alarm`, `reminder` or `shelf` in `%APPDATA%\NotchIsland\sounds`. The file replaces the built-in sound. Format: 8 or 16-bit PCM, mono or stereo, up to 4 MB.
+
+## Configuration
+
+Use the Settings tab. Changes are written to `%APPDATA%\NotchIsland\config.ini` with comments. Hand edits work too: tray > **Reload config**. Missing keys use their defaults.
+
+| Group | Main keys |
+|---|---|
+| Look | `style` (`notch`, `island`), `accent` (`auto` or `#RRGGBB`), `ui_scale`, `text_scale`, `album_art`, `equalizer` |
+| Behaviour | `expand_on`, `hover_delay_ms`, `collapse_delay_ms`, `start_tab` (`media`, `clipboard`, `system`, `timer`, `tasks`, `agenda`, `shelf`, `settings`), `hotkey`, `launcher_hotkey`, `fps_cap` |
+| Peeks | `auto_peek`, `power_alerts`, `notifications`, `volume_peek`, `brightness_peek`, `lock_peek`, `bt_peek`, `download_peek`, `wifi_peek`, `shelf_peek` |
+| Focus | `dnd`, `hide_fullscreen`, `fullscreen_mode` (`hide`, `gamebar`), `gamebar_items`, `ping_host` |
+| Data | `history_size`, `clip_images`, `image_budget_mb`, `privacy_filter`, `net_speed`, `downloads_dir` |
+| Agenda | `agenda_source`, `agenda_days`, `agenda_lead_min`, `weather_lat`, `weather_lon`, `week_start`, `clock_24h`, `google_calendars` |
+| Nearby | `nearby_receive`, `nearby_folder`, `nearby_pin` |
+
+## Resources
+
+- **Idle:** when collapsed with nothing playing, the app does nothing. Hover is detected with raw mouse input, and the only timer is a 4-second housekeeping tick.
+- **Rendering:** frames are drawn only while something animates.
+- **Clipboard:** kept in RAM only, never written to disk. Items flagged by password managers are skipped. Copied images are compressed and thumbnailed, and the oldest unpinned ones are dropped once `image_budget_mb` is exceeded.
+- **Timer:** one wake-up per second, only while it runs.
+
+## Layout
+
+```
+src/main.rs       message loop and vsync pacing
+src/app.rs        state machine: hover, click, pin, springs, workers
+src/ui.rs         all drawing
+src/layout.rs     geometry and hit testing (pure)
+src/settings.rs   settings as data (pure)
+src/launcher.rs   launcher parsing, scoring and commands (pure)
+src/agenda.rs     .ics reader, repetition, alerts (pure)
+src/google.rs     Google OAuth and Calendar parsing (pure)
+src/shelf.rs      shelf items and persistence (pure)
+src/nearby.rs     LocalSend v2 send and receive
+src/config.rs     config.ini reader and writer (pure)
+src/win.rs        window, tray, drag and drop, counters
+src/devices.rs    volume, microphone, camera, Bluetooth, downloads, Wi-Fi
+src/media.rs      media session and cover art
+src/clip.rs       clipboard worker
+src/sys.rs        CPU, GPU, RAM, network and battery sampling
+src/sound.rs      generated tones and WAV overrides
+```
+
+## Limitations
+
+- Primary monitor only.
+- The launcher lists Start Menu shortcuts only, not Store apps.
+- File search needs Windows Search running and the folder indexed.
+- Not code-signed, so SmartScreen may warn on first run.
+- Notification peeks need access in Settings > Privacy & security > Notifications.
+- Brightness peeks work on laptop panels only.
+- Game-bar FPS needs administrator rights or membership of *Performance Log Users*.
+- Clicking a file row in the launcher copies its path, not the file.

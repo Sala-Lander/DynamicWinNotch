@@ -1,0 +1,7 @@
+target/
+
+# Development only: the dev console that fires demo peeks at the running app, the handler it talks
+# to, and the script that builds it. A clone builds the app without them (see build.rs).
+src/bin/devconsole.rs
+src/demo.rs
+BUILD-CONSOLE.bat
