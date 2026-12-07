@@ -4,4 +4,4 @@ target/
 # to, and the script that builds it. A clone builds the app without them (see build.rs).
 src/bin/devconsole.rs
 src/demo.rs
-BUILD-CONSOLE.bat
+BUILD_CONSOLE.bat
