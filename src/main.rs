@@ -10,6 +10,7 @@ mod agenda;
 mod google;
 mod json;
 mod app;
+mod caret;
 mod clip;
 mod config;
 mod convert;

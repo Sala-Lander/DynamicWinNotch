@@ -8,10 +8,11 @@
 //! A collapsed, silent island therefore costs ~0 CPU: no polling, no timers except one tiny
 //! 4-second housekeeping tick.
 
+use crate::caret;
 use crate::clip::{self, ClipCmd, ClipFlags, ClipItem};
 use crate::config::{self, gb, sev, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode};
 use crate::ffi::{
-    PostQuitMessage, HANDLE, VK_BACK, VK_CAPITAL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+    PostQuitMessage, HANDLE, VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
     WM_LBUTTONUP, WM_RBUTTONUP,
 };
 use crate::gfx::{pixmap_from_rgba, Canvas};
@@ -134,6 +135,8 @@ pub struct App {
     settings_cat: Option<settings::Cat>,
     /// The Settings home page's search field. Typing it filters rows across all categories.
     settings_search: String,
+    /// Caret (character index) in `settings_search`.
+    settings_caret: usize,
     /// The Settings text row being edited (Nearby PIN / receive folder).
     edit_setting: Option<settings::Id>,
     edit_text: String,
@@ -187,6 +190,7 @@ pub struct App {
     tasks: Tasks,
     /// The Tasks tab's add field: its text and whether it has the keyboard.
     task_input: String,
+    task_caret: usize,
     task_active: bool,
     last_timer_secs: u64,
     power: Watcher,
@@ -196,6 +200,7 @@ pub struct App {
 
     /// Clipboard search box.
     search: String,
+    search_caret: usize,
     search_active: bool,
 
     // ---- launcher (`launcher.rs`; Win32 parts in `win.rs`)
@@ -401,6 +406,7 @@ impl App {
             shelf_target: 0.0,
             settings_cat: None,
             settings_search: String::new(),
+            settings_caret: 0,
             edit_setting: None,
             edit_text: String::new(),
             flash: None,
@@ -437,6 +443,7 @@ impl App {
             reminder_texts: Vec::new(),
             tasks: load_tasks(),
             task_input: String::new(),
+            task_caret: 0,
             task_active: false,
             last_timer_secs: u64::MAX,
             power: Watcher::new(sys::power_now()),
@@ -444,6 +451,7 @@ impl App {
             saved_at: None,
             last_sample: now,
             search: String::new(),
+            search_caret: 0,
             search_active: false,
             launcher: Launcher::new(),
             lau_open: false,
@@ -946,8 +954,8 @@ impl App {
         true
     }
 
-    /// A peek from the dev console (`demo`): shown no matter what — the island may be open, Do not
-    /// disturb may be on and its type switched off — because there is no real event behind it and
+    /// A peek from the dev console (`demo`): shown no matter what â€” the island may be open, Do not
+    /// disturb may be on and its type switched off â€” because there is no real event behind it and
     /// the whole point is to see it. demo
     #[cfg(devconsole)]
     pub(crate) fn demo_peek(&mut self, info: PeekInfo, for_ms: u64, now: Instant) {
@@ -979,8 +987,6 @@ impl App {
         false
     }
 
-    /// Hold the island open / let it go again (dev console): the tab walk must not be cut short by
-    /// the automatic collapse in the pauses between its posts. demo
     /// Stand in a fixed set of file hits (`demo`), or `None` for the real ones. demo
     #[cfg(devconsole)]
     pub(crate) fn demo_set_files(&mut self, files: Option<Vec<String>>) {
@@ -990,6 +996,8 @@ impl App {
         }
     }
 
+    /// Hold the island open / let it go again (dev console): the tab walk must not be cut short by
+    /// the automatic collapse in the pauses between its posts. demo
     #[cfg(devconsole)]
     pub(crate) fn demo_set_hold(&mut self, hold: bool) {
         self.demo_hold = hold;
@@ -1081,6 +1089,27 @@ impl App {
         self.sscroll_target = 0.0;
         self.sscroll_s.snap(0.0);
         self.hover = Hit::None;
+        self.dirty = true;
+    }
+
+    /// A click in the tab's text field puts the caret where the click landed.
+    fn place_field_caret(&mut self, x: f32) {
+        let r = self.geo.search;
+        let (text, at, origin, max_w) = if self.tab == Tab::Tasks {
+            (&self.task_input, self.task_caret, r.x + 28.0, r.w - 76.0)
+        } else if self.tab == Tab::Settings {
+            (&self.settings_search, self.settings_caret, r.x + 26.0, r.w - 60.0)
+        } else {
+            (&self.search, self.search_caret, r.x + 26.0, r.w - 60.0)
+        };
+        let c = ui::field_caret_at(&mut self.cv, text, at, max_w, 12.5, x - origin);
+        if self.tab == Tab::Tasks {
+            self.task_caret = c;
+        } else if self.tab == Tab::Settings {
+            self.settings_caret = c;
+        } else {
+            self.search_caret = c;
+        }
         self.dirty = true;
     }
 
@@ -2412,8 +2441,8 @@ impl App {
             return;
         }
         // One extra line of defence beyond the OS-level length limits further up the chain.
-        if self.search.chars().count() < 60 {
-            self.search.push(c);
+        if caret::len(&self.search) < 60 {
+            caret::insert(&mut self.search, &mut self.search_caret, c);
             self.scroll_target = 0.0;
             self.dirty = true;
         }
@@ -2425,8 +2454,8 @@ impl App {
         if !self.search_active || self.settings_cat.is_some() {
             return;
         }
-        if self.settings_search.chars().count() < 60 {
-            self.settings_search.push(c);
+        if caret::len(&self.settings_search) < 60 {
+            caret::insert(&mut self.settings_search, &mut self.settings_caret, c);
             self.dirty = true;
         }
     }
@@ -2435,18 +2464,18 @@ impl App {
         if !self.search_active || self.settings_cat.is_some() {
             return;
         }
-        if vk == VK_BACK {
-            if self.settings_search.pop().is_some() {
-                self.dirty = true;
+        match vk {
+            VK_ESCAPE => {
+                self.settings_search.clear();
+                self.settings_caret = 0;
+                self.search_active = false;
             }
-        } else if vk == VK_ESCAPE {
-            self.settings_search.clear();
-            self.search_active = false;
-            self.dirty = true;
-        } else if vk == VK_RETURN {
-            self.search_active = false;
-            self.dirty = true;
+            VK_RETURN | VK_UP => self.search_active = false,
+            _ => {
+                edit_field_key(&mut self.settings_search, &mut self.settings_caret, vk);
+            }
         }
+        self.dirty = true;
     }
 
     fn on_search_key(&mut self, vk: usize) {
@@ -2468,25 +2497,26 @@ impl App {
         if !self.search_active {
             return;
         }
-        if vk == VK_BACK {
-            if self.search.pop().is_some() {
+        match vk {
+            VK_ESCAPE => {
+                self.search.clear();
+                self.search_caret = 0;
+                self.search_active = false;
                 self.scroll_target = 0.0;
-                self.dirty = true;
             }
-        } else if vk == VK_ESCAPE {
-            self.search.clear();
-            self.search_active = false;
-            self.scroll_target = 0.0;
-            self.dirty = true;
-        } else if vk == VK_RETURN {
-            self.search_active = false;
-            self.dirty = true;
+            VK_RETURN | VK_UP => self.search_active = false,
+            _ => {
+                if edit_field_key(&mut self.search, &mut self.search_caret, vk) {
+                    self.scroll_target = 0.0;
+                }
+            }
         }
+        self.dirty = true;
     }
 
     fn on_task_char(&mut self, c: char) {
-        if self.task_active && self.task_input.chars().count() < tasks::MAX_TEXT_CHARS + 24 {
-            self.task_input.push(c);
+        if self.task_active && caret::len(&self.task_input) < tasks::MAX_TEXT_CHARS + 24 {
+            caret::insert(&mut self.task_input, &mut self.task_caret, c);
             self.dirty = true;
         }
     }
@@ -2496,21 +2526,26 @@ impl App {
             return;
         }
         match vk {
-            VK_BACK => {
-                self.task_input.pop();
-            }
             VK_ESCAPE => {
                 self.task_input.clear();
+                self.task_caret = 0;
                 self.task_active = false;
             }
+            VK_UP => self.task_active = false,
             VK_RETURN => {
                 let line = std::mem::take(&mut self.task_input);
+                self.task_caret = 0;
                 let (text, due) = tasks::parse_task(&line);
                 if !self.add_task(&text, due) {
+                    self.task_caret = caret::len(&line);
                     self.task_input = line; // nothing usable, or the list is full: keep what was typed
                 }
             }
-            _ => return,
+            _ => {
+                if !edit_field_key(&mut self.task_input, &mut self.task_caret, vk) {
+                    return;
+                }
+            }
         }
         self.dirty = true;
     }
@@ -2611,12 +2646,16 @@ impl App {
                 }
             }
             (Btn::Left, Hit::Search) => {
+                self.search_caret = caret::len(&self.search);
+                self.settings_caret = caret::len(&self.settings_search);
+                self.task_caret = caret::len(&self.task_input);
                 if self.tab == Tab::Tasks {
                     self.task_active = true;
                 } else {
                     self.search_active = true;
                 }
                 self.win.focus_for_typing();
+                self.place_field_caret(x);
             }
             (Btn::Left, Hit::TaskRow(i)) => {
                 self.tasks.toggle(i, unix_now());
@@ -3427,6 +3466,15 @@ impl App {
                     self.launcher.move_selection(1);
                 }
             }
+            VK_DELETE => {
+                if self.launcher.delete_forward() {
+                    self.on_launcher_query_changed(now);
+                }
+            }
+            // Left and Right edit the query while it has text; with an empty query they still move
+            // through the results grid.
+            VK_LEFT if !bar && !self.launcher.query().is_empty() => self.launcher.move_caret(false),
+            VK_RIGHT if !bar && !self.launcher.query().is_empty() => self.launcher.move_caret(true),
             VK_LEFT if bar => self.launcher.move_button(-1),
             VK_RIGHT if bar => self.launcher.move_button(1),
             VK_LEFT => {
@@ -3466,6 +3514,13 @@ impl App {
             return;
         }
         let mt = layout::margin_top(self.cfg.style);
+        let field = launcher::search_rect(mt);
+        if field.contains(x, y) {
+            let at = ui::field_caret_at(&mut self.cv, self.launcher.query(), self.launcher.caret(), field.w - 72.0, 13.0, x - (field.x + 26.0));
+            self.launcher.set_caret(at);
+            self.dirty = true;
+            return;
+        }
         if let Some(b) = self.launcher.bar_button_at(mt, x, y) {
             self.launcher.set_button(b);
             if let Some(a) = self.launcher.bar_action(b) {
@@ -3836,6 +3891,7 @@ impl App {
             sscroll: self.sscroll_s.pos,
             scat: self.settings_cat,
             settings_search: &self.settings_search,
+            settings_caret: self.settings_caret,
             edit_row: self.edit_setting,
             edit_text: &self.edit_text,
             autostart: self.autostart,
@@ -3850,6 +3906,7 @@ impl App {
             accent,
             peek: self.peek.as_ref().map(|(p, _)| p),
             search: &self.search,
+            search_caret: self.search_caret,
             search_active: self.search_active,
             game_bar: self.game_bar,
             frames: self.frames,
@@ -3870,6 +3927,8 @@ impl App {
             drag_device: self.drag_device,
             tasks: &self.tasks,
             task_input: &self.task_input,
+            task_caret: self.task_caret,
+            launcher_caret: self.launcher.caret(),
             task_active: self.task_active,
             utc_offset: if self.expanded && self.tab == Tab::Tasks { win::local_utc_offset() } else { 0 },
             agenda_rows: &self.agenda_rows,
@@ -4010,4 +4069,23 @@ fn peek_for_entry(e: &Entry) -> PeekInfo {
         info.line2 = " ".to_string();
     }
     info
+}
+
+/// Caret keys for a single-line field: Backspace, Delete, Left, Right, Home and End. False for any
+/// other key, which the caller handles itself.
+fn edit_field_key(text: &mut String, at: &mut usize, vk: usize) -> bool {
+    match vk {
+        VK_BACK => {
+            caret::backspace(text, at);
+        }
+        VK_DELETE => {
+            caret::delete(text, *at);
+        }
+        VK_LEFT => *at = caret::left(*at),
+        VK_RIGHT => *at = caret::right(text.as_str(), *at),
+        VK_HOME => *at = 0,
+        VK_END => *at = caret::len(text.as_str()),
+        _ => return false,
+    }
+    true
 }

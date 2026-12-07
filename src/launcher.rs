@@ -10,6 +10,7 @@
 //!   * the SQL sent to the Windows Search index and the Google URL.
 //! The Win32 side (hotkey, focus, index query, paste) lives in `win.rs` / `app.rs`.
 
+use crate::caret;
 use crate::convert::{self, Conversion, RateStatus, RatesReply};
 use crate::emoji;
 use crate::tasks::{self, Due};
@@ -1511,6 +1512,8 @@ pub fn layout_lines(items: &[Item], bar: Option<usize>) -> Vec<Line> {
 #[derive(Debug, Default)]
 pub struct Launcher {
     query: String,
+    /// Where the next typed character goes, as a character index into `query`.
+    caret: usize,
     items: Vec<Item>,
     lines: Vec<Line>,
     selected: usize,
@@ -1552,22 +1555,48 @@ impl Launcher {
         self.scroll
     }
 
-    /// Append a typed character. False when it was refused (control character, field full).
+    /// Insert a typed character at the caret. False when it was refused (control character, field full).
     pub fn push_char(&mut self, c: char) -> bool {
-        if c.is_control() || self.query.chars().count() >= MAX_QUERY_CHARS {
+        if c.is_control() || caret::len(&self.query) >= MAX_QUERY_CHARS {
             return false;
         }
-        self.query.push(c);
+        caret::insert(&mut self.query, &mut self.caret, c);
         true
     }
 
+    /// Delete the character before the caret.
     pub fn backspace(&mut self) -> bool {
-        self.query.pop().is_some()
+        caret::backspace(&mut self.query, &mut self.caret)
+    }
+
+    /// Delete the character after the caret.
+    pub fn delete_forward(&mut self) -> bool {
+        caret::delete(&mut self.query, self.caret)
+    }
+
+    /// Move the caret one character left or right inside the query.
+    pub fn move_caret(&mut self, right: bool) {
+        self.caret = if right { caret::right(&self.query, self.caret) } else { caret::left(self.caret) };
+    }
+
+    /// Caret to the start (`false`) or the end (`true`) of the query.
+    pub fn caret_edge(&mut self, end: bool) {
+        self.caret = if end { caret::len(&self.query) } else { 0 };
+    }
+
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
+
+    /// Put the caret at character index `at` (clamped to the query), e.g. where the field was clicked.
+    pub fn set_caret(&mut self, at: usize) {
+        self.caret = at.min(caret::len(&self.query));
     }
 
     pub fn clear_query(&mut self) -> bool {
         let had = !self.query.is_empty();
         self.query.clear();
+        self.caret = 0;
         had
     }
 

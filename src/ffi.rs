@@ -907,6 +907,7 @@ pub const VK_LEFT: usize = 0x25;
 pub const VK_UP: usize = 0x26;
 pub const VK_RIGHT: usize = 0x27;
 pub const VK_DOWN: usize = 0x28;
+pub const VK_DELETE: usize = 0x2E;
 pub const VK_CONTROL: u16 = 0x11;
 pub const VK_V: u16 = 0x56;
 pub const VK_KEY_C: usize = 0x43;

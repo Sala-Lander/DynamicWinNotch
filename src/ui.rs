@@ -167,6 +167,7 @@ pub struct Scene<'a> {
     pub scat: Option<settings::Cat>,
     /// The Settings home page's search field. Typing it filters rows across all categories.
     pub settings_search: &'a str,
+    pub settings_caret: usize,
     /// The text row being edited, and the digits / path typed so far.
     pub edit_row: Option<settings::Id>,
     pub edit_text: &'a str,
@@ -183,6 +184,8 @@ pub struct Scene<'a> {
     pub peek: Option<&'a PeekInfo>,
     /// Current clipboard search text (empty = no filter).
     pub search: &'a str,
+    /// Caret position (character index) in `search`.
+    pub search_caret: usize,
     /// The search box has keyboard focus (used only for the cursor-blink affordance).
     pub search_active: bool,
     /// Draw the tiny always-click-through game bar instead of the normal pill.
@@ -216,6 +219,9 @@ pub struct Scene<'a> {
     /// keyboard, and the local UTC offset in seconds (for the due-time chips).
     pub tasks: &'a Tasks,
     pub task_input: &'a str,
+    pub task_caret: usize,
+    /// Caret position in the launcher's query.
+    pub launcher_caret: usize,
     pub task_active: bool,
     pub utc_offset: i64,
     /// The Agenda tab: upcoming events, the state of the calendar read, the latest weather and
@@ -332,17 +338,23 @@ fn draw_launcher(cv: &mut Canvas, sc: &Scene, l: &LauncherScene, a: f32) {
     }
     draw_magnifier(cv, f.x + 14.0, f.cy(), a);
     let tx = f.x + 26.0;
-    let mut caret_x = tx;
     if st.query().is_empty() {
         cv.text("Search apps, files, the web  \u{b7}  > commands  \u{b7}  : emoji", tx, f.cy() + 4.0, 12.0, Weight::Regular, WHITE, 0.38 * a);
-    } else {
-        let shown = cv.fit(st.query(), 13.0, Weight::Regular, f.w - 72.0);
-        cv.text(&shown, tx, f.cy() + 4.5, 13.0, Weight::Regular, WHITE, 0.95 * a);
-        caret_x += cv.text_width(&shown, 13.0, Weight::Regular) + 1.5;
     }
-    if (sc.now * 2.0).fract() < 0.5 {
-        cv.fill_rrect(Rect::new(caret_x, f.cy() - 7.5, 1.3, 15.0), 0.6, white(0.85 * a));
-    }
+    draw_field_text(
+        cv,
+        tx,
+        f.cy() + 4.5,
+        f.w - 72.0,
+        st.query(),
+        sc.launcher_caret,
+        13.0,
+        Weight::Regular,
+        0.95 * a,
+        (sc.now * 2.0).fract() < 0.5,
+        f.cy() - 7.5,
+        15.0,
+    );
     cv.text_centered("Esc", f.right() - 20.0, f.cy() + 3.5, 9.5, Weight::Semibold, WHITE, 0.35 * a);
 
     // Results.
@@ -1708,7 +1720,7 @@ fn page_clip(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
     }
 
     let r = Rect::new(sc.geo.search.x + ox, sc.geo.search.y, sc.geo.search.w, sc.geo.search.h);
-    draw_search_box(cv, r, sc.search, "Search", sc.search_active, sc.accent, sc.now, a);
+    draw_search_box(cv, r, sc.search, sc.search_caret, "Search", sc.search_active, sc.accent, sc.now, a);
 
     let filtered = sc.clip.filter(sc.search);
     let items = sc.clip.items();
@@ -1792,10 +1804,10 @@ fn page_clip(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
 
 /// Search box above the clipboard list: placeholder text, typed text, and a blinking caret
 /// while it has keyboard focus.
-/// A search field: the magnifier, the typed text or `placeholder`, a blinking caret while
+/// A search field: the magnifier, the typed text (or `placeholder`), a caret at `caret` while
 /// `focused`, and an "Esc" hint once there is something to clear. Shared by Clipboard's search and
 /// the Settings home page's search.
-fn draw_search_box(cv: &mut Canvas, r: Rect, text: &str, placeholder: &str, focused: bool, accent: (u8, u8, u8), now: f32, a: f32) {
+fn draw_search_box(cv: &mut Canvas, r: Rect, text: &str, caret: usize, placeholder: &str, focused: bool, accent: (u8, u8, u8), now: f32, a: f32) {
     cv.fill_rrect(r, 10.0, white((if focused { 0.14 } else { 0.08 }) * a));
     if focused {
         if let Some(p) = gfx::rrect(r.inflate(0.5), 10.5) {
@@ -1806,14 +1818,41 @@ fn draw_search_box(cv: &mut Canvas, r: Rect, text: &str, placeholder: &str, focu
     let tx = r.x + 26.0;
     if text.is_empty() {
         cv.text(placeholder, tx, r.cy() + 4.0, 12.0, Weight::Regular, WHITE, 0.35 * a);
-    } else {
-        let w = cv.fit(text, 12.5, Weight::Regular, r.w - 60.0);
-        cv.text(&w, tx, r.cy() + 4.0, 12.5, Weight::Regular, WHITE, 0.9 * a);
-        if focused && (now * 2.0).fract() < 0.5 {
-            let cx = tx + cv.text_width(&w, 12.5, Weight::Regular) + 1.5;
-            cv.fill_rrect(Rect::new(cx, r.cy() - 7.0, 1.3, 14.0), 0.6, white(0.8 * a));
-        }
+    }
+    draw_field_text(cv, tx, r.cy() + 4.0, r.w - 60.0, text, caret, 12.5, Weight::Regular, 0.9 * a, focused && (now * 2.0).fract() < 0.5, r.cy() - 7.0, 14.0);
+    if !text.is_empty() {
         cv.text_centered("Esc", r.right() - 20.0, r.cy() + 3.5, 9.5, Weight::Semibold, WHITE, 0.35 * a);
+    }
+}
+
+/// The character index a click at `rel_x` (from the text's left edge) lands on, for a field whose
+/// text is scrolled the way `draw_field_text` scrolls it for `caret`.
+pub fn field_caret_at(cv: &mut Canvas, text: &str, caret: usize, max_w: f32, size: f32, rel_x: f32) -> usize {
+    let before = crate::caret::byte_at(text, caret);
+    let w_before = cv.text_width(&text[..before], size, Weight::Regular);
+    let target = rel_x + (w_before - max_w + 4.0).max(0.0);
+    let mut best = (0usize, f32::MAX);
+    for i in 0..=crate::caret::len(text) {
+        let w = cv.text_width(&text[..crate::caret::byte_at(text, i)], size, Weight::Regular);
+        if (w - target).abs() < best.1 {
+            best = (i, (w - target).abs());
+        }
+    }
+    best.0
+}
+
+/// Draws a single-line field's text with the caret at character index `caret`. Text wider than
+/// `max_w` scrolls so the caret stays in view. The caret is drawn only when `caret_on`.
+#[allow(clippy::too_many_arguments)]
+fn draw_field_text(cv: &mut Canvas, x: f32, base: f32, max_w: f32, text: &str, caret: usize, size: f32, weight: Weight, alpha: f32, caret_on: bool, caret_top: f32, caret_h: f32) {
+    let before = crate::caret::byte_at(text, caret);
+    let w_before = cv.text_width(&text[..before], size, weight);
+    let scroll = (w_before - max_w + 4.0).max(0.0);
+    cv.clip_rect(Rect::new(x, caret_top, max_w, caret_h));
+    cv.text(text, x - scroll, base, size, weight, WHITE, alpha);
+    cv.unclip_rect();
+    if caret_on {
+        cv.fill_rrect(Rect::new(x + w_before - scroll, caret_top, 1.3, caret_h), 0.6, white(0.85 * alpha));
     }
 }
 
@@ -1860,13 +1899,22 @@ fn page_tasks(cv: &mut Canvas, sc: &Scene, ox: f32, a: f32) {
     let tx = r.x + 28.0;
     if sc.task_input.is_empty() {
         cv.text("Add a task  \u{b7}  due 17:00 or due tomorrow", tx, r.cy() + 4.0, 12.0, Weight::Regular, WHITE, 0.35 * a);
-    } else {
-        let shown = cv.fit(sc.task_input, 12.5, Weight::Regular, r.w - 76.0);
-        cv.text(&shown, tx, r.cy() + 4.0, 12.5, Weight::Regular, WHITE, 0.9 * a);
-        if focused && (sc.now * 2.0).fract() < 0.5 {
-            let cx = tx + cv.text_width(&shown, 12.5, Weight::Regular) + 1.5;
-            cv.fill_rrect(Rect::new(cx, r.cy() - 7.0, 1.3, 14.0), 0.6, white(0.8 * a));
-        }
+    }
+    draw_field_text(
+        cv,
+        tx,
+        r.cy() + 4.0,
+        r.w - 76.0,
+        sc.task_input,
+        sc.task_caret,
+        12.5,
+        Weight::Regular,
+        0.9 * a,
+        focused && (sc.now * 2.0).fract() < 0.5,
+        r.cy() - 7.0,
+        14.0,
+    );
+    if !sc.task_input.is_empty() {
         cv.text_centered("Enter", r.right() - 24.0, r.cy() + 3.5, 9.5, Weight::Semibold, WHITE, 0.35 * a);
     }
 
@@ -2472,7 +2520,7 @@ fn draw_cat_icon(cv: &mut Canvas, cat: settings::Cat, cx: f32, cy: f32, accent: 
 fn settings_home(cv: &mut Canvas, sc: &Scene, page: &settings::Page, ox: f32, a: f32) {
     let c = sc.geo.content;
     let r = Rect::new(sc.geo.search.x + ox, sc.geo.search.y, sc.geo.search.w, sc.geo.search.h);
-    draw_search_box(cv, r, sc.settings_search, "Search settings", sc.search_active, sc.accent, sc.now, a);
+    draw_search_box(cv, r, sc.settings_search, sc.settings_caret, "Search settings", sc.search_active, sc.accent, sc.now, a);
 
     if !page.search_hits.is_empty() {
         settings_search_results(cv, sc, page, ox, a);
@@ -2510,13 +2558,13 @@ fn settings_search_results(cv: &mut Canvas, sc: &Scene, page: &settings::Page, o
         let hov = matches!(sc.hover, Hit::SearchResult(j) if j == i);
         cv.fill_rrect(r, 10.0, white((if hov { 0.11 } else { 0.0 }) * a));
         let row = settings::row(hit.id);
-        cv.text(row.label, r.x + 4.0, r.y + 16.0, 11.5, Weight::Semibold, WHITE, 0.92 * a);
-        cv.text(hit.cat.title(), r.x + 4.0, r.y + 30.0, 9.5, Weight::Regular, WHITE, 0.45 * a);
+        cv.text(row.label, r.x + 4.0, r.y + 12.0, 11.5, Weight::Semibold, WHITE, 0.92 * a);
+        cv.text(hit.cat.title(), r.x + 4.0, r.y + 24.0, 9.5, Weight::Regular, WHITE, 0.45 * a);
         let val = settings::row_summary(hit.id, sc.cfg);
         if !val.is_empty() {
             let w = cv.fit(&val, 10.0, Weight::Regular, 90.0);
             let tw = cv.text_width(&w, 10.0, Weight::Regular);
-            cv.text(&w, r.right() - 4.0 - tw, r.y + 30.0, 10.0, Weight::Regular, WHITE, 0.45 * a);
+            cv.text(&w, r.right() - 4.0 - tw, r.y + 24.0, 10.0, Weight::Regular, WHITE, 0.45 * a);
         }
     }
 }
