@@ -117,9 +117,9 @@ pub enum Ev {
     DragLeave,
     /// Files were dropped on the island; fetch them with `take_dropped()`.
     Dropped,
-    /// A demo command id from `devconsole.exe` (see `demo`). demo
+    /// A demo command id and its value from `devconsole.exe` (see `demo`). demo
     #[cfg(devconsole)]
-    Demo(u32),
+    Demo(u32, i32),
 }
 
 thread_local! {
@@ -877,7 +877,7 @@ unsafe extern "system" fn wndproc(hwnd: HANDLE, msg: u32, wp: usize, lp: isize) 
         #[cfg(devconsole)]
         WM_APP_DEMO => {
             // demo
-            push(Ev::Demo(wp as u32));
+            push(Ev::Demo(wp as u32, lp as i32));
             0
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {

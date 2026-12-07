@@ -945,6 +945,18 @@ impl App {
         self.dirty = true;
     }
 
+    /// A short real countdown from the dev console (`demo`): the Timer tab then ticks, drains its
+    /// ring and rings at zero on its own, which a still peek cannot show. demo
+    #[cfg(devconsole)]
+    pub(crate) fn demo_timer(&mut self, secs: u64, now: Instant) {
+        self.timer_mode = TimerMode::Countdown;
+        self.timer.start_secs(secs, self.clock_ms(now));
+        self.last_timer_secs = u64::MAX;
+        self.expand();
+        self.set_tab(Tab::Timer);
+        self.dirty = true;
+    }
+
     fn dnd_active(&self) -> bool {
         match self.cfg.dnd {
             Dnd::Off => false,
@@ -1969,7 +1981,7 @@ impl App {
                 Ev::Nearby => self.on_nearby(),
                 // demo
                 #[cfg(devconsole)]
-                Ev::Demo(id) => crate::demo::run(self, id, now),
+                Ev::Demo(id, arg) => crate::demo::run(self, id, arg, now),
             }
         }
     }
