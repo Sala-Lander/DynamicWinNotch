@@ -5,7 +5,11 @@ A dynamic-island overlay for the top edge of Windows. A matte-black pill sits at
 Native Win32 layered window with `tiny-skia` software rendering. No webview, no GPU framework, no polling loop.
 
 
-https://github.com/user-attachments/assets/25d62a28-26fb-4cec-9806-c2e9bcea8497
+
+
+https://github.com/user-attachments/assets/e703c9b2-f169-4288-8696-7e823f756f38
+
+
 
 
 ## Features
