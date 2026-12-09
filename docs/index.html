@@ -69,115 +69,36 @@ nav .btn{padding:8px 16px;font-size:14px}
 @keyframes fly{to{opacity:1;transform:none}}
 .d1{animation-delay:.05s}.d2{animation-delay:.2s}.d3{animation-delay:.35s}.d4{animation-delay:.5s}
 
-/* demo screen */
-.stagewrap{margin-top:40px}
-.screen{position:relative;height:clamp(420px,62vw,520px);border-radius:0 0 26px 26px;overflow:hidden;
+/* tour stage: real screenshots of the app on a laptop-screen band */
+.stagewrap{margin-top:36px}
+.screen{position:relative;border-radius:0 0 26px 26px;overflow:hidden;
   background:
    radial-gradient(520px 340px at 24% 22%,rgba(96,138,238,.62),transparent 65%),
    radial-gradient(460px 340px at 82% 82%,rgba(130,86,210,.42),transparent 62%),
    linear-gradient(160deg,#22325c 0%,#141d38 55%,#0e1426 100%);
-  -webkit-mask-image:linear-gradient(to bottom,#000 0,#000 76%,transparent 100%);mask-image:linear-gradient(to bottom,#000 0,#000 76%,transparent 100%);
+  -webkit-mask-image:linear-gradient(to bottom,#000 0,#000 78%,transparent 100%);mask-image:linear-gradient(to bottom,#000 0,#000 78%,transparent 100%);
   box-shadow:0 -1px 0 rgba(255,255,255,.06)}
+.screen.tall{height:clamp(300px,52vw,640px)}
+.screen.short{height:clamp(240px,36vw,420px)}
 .topbar{position:absolute;left:0;right:0;top:0;height:14px;background:#000;border-bottom:1px solid rgba(255,255,255,.12);box-shadow:0 0 40px 6px rgba(var(--accent-rgb),.16);z-index:3}
-.desk-folder{position:absolute;left:5%;bottom:20%;width:70px;text-align:center;font-size:11px;color:#dfe6f7;user-select:none}
-.desk-folder i{display:block;width:44px;height:34px;margin:0 auto 4px;border-radius:4px 4px 6px 6px;background:linear-gradient(#f0b957,#e6a93f);position:relative}
-.desk-folder i::before{content:"";position:absolute;left:0;top:-6px;width:20px;height:8px;border-radius:4px 4px 0 0;background:#d99a33}
-.screen .hint{position:absolute;left:0;right:0;bottom:12%;text-align:center;color:rgba(255,255,255,.55);font-size:14px;pointer-events:none;transition:opacity .4s}
-.island{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:4;width:190px;height:34px;background:#000;
-  border-radius:0 0 18px 18px;overflow:hidden;cursor:pointer;
-  transition:width .62s cubic-bezier(.3,1.5,.5,1),height .62s cubic-bezier(.3,1.5,.5,1),border-radius .5s;
-  box-shadow:0 18px 40px -10px rgba(0,0,0,.7)}
-.island.peek{width:min(92%,360px)}
-.island.open{width:min(94%,660px);height:322px;border-radius:0 0 30px 30px;cursor:default}
-.pill{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;padding:0 16px;transition:opacity .25s}
-.island.open .pill{opacity:0;pointer-events:none}
-.pill .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 10px var(--accent)}
-.pill .txt{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#e9eefb}
-.pill .ic{width:22px;height:22px;border-radius:7px;flex:none;display:none;place-items:center;font-size:12px}
-.island.peek .pill .ic{display:grid}
-.island.peek .pill .dot{display:none}
-.pill .eq{display:flex;gap:2px;align-items:flex-end;height:12px}
-.pill .eq b{width:3px;background:var(--accent);border-radius:2px;animation:eq 1s ease-in-out infinite}
-.pill .eq b:nth-child(2){animation-delay:.2s}.pill .eq b:nth-child(3){animation-delay:.4s}
-@keyframes eq{0%,100%{height:3px}50%{height:12px}}
-.island.peek .eq{display:none}
-.panel{position:absolute;inset:0;padding:12px 16px 16px;opacity:0;pointer-events:none;transition:opacity .3s;display:flex;flex-direction:column}
-.island.open .panel{opacity:1;pointer-events:auto;transition-delay:.18s}
-.tabs{display:flex;gap:2px;justify-content:center;flex-wrap:wrap;margin-bottom:10px}
-.tabs button{all:unset;cursor:pointer;font:500 12.5px var(--sans);color:var(--mute);padding:6px 11px;border-radius:999px;transition:background .15s,color .15s}
-.tabs button:hover{color:var(--fg);background:rgba(255,255,255,.07)}
-.tabs button[aria-selected=true]{background:rgba(255,255,255,.13);color:#fff}
-.tabs button:focus-visible{outline:2px solid var(--accent)}
-.pane{display:none;flex:1;min-height:0;animation:paneIn .35s cubic-bezier(.2,.8,.2,1)}
-.pane.on{display:block}
-@keyframes paneIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-.panehint{display:flex;gap:14px;align-items:center;justify-content:center;margin-bottom:22px;flex-wrap:wrap;color:var(--mute);font-size:14px}
-.peeks{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
-.chip{all:unset;cursor:pointer;font:500 13px var(--sans);padding:8px 14px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--fg);transition:background .15s,transform .15s}
+.scroller{position:absolute;inset:14px 0 0 0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.scroller::-webkit-scrollbar{display:none}
+.shotwrap{position:relative;width:min(100%,1260px);min-width:640px;margin:0 auto;aspect-ratio:2520/1060}
+.shot{position:absolute;inset:0;width:100%;height:100%;opacity:0;transform:translateY(-8px) scaleY(.965);transform-origin:50% 0;
+  transition:opacity .28s ease,transform .6s cubic-bezier(.3,1.5,.5,1);pointer-events:none;user-select:none}
+.shot.on{opacity:1;transform:none}
+.cap{margin:22px auto 0;max-width:640px;min-height:52px;text-align:center;color:var(--mute);font-size:16px}
+.cap b{color:var(--fg);font-weight:600}
+.ctrls{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin:0 auto 12px;align-items:center}
+.ctrls .lbl{font:500 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin:0 6px 0 4px}
+.chip{all:unset;cursor:pointer;font:500 13px var(--sans);padding:8px 14px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--fg);transition:background .15s,transform .15s,border-color .15s}
 .chip:hover{background:rgba(255,255,255,.12);transform:translateY(-1px)}
-.chip:focus-visible{outline:2px solid var(--accent)}
-
-/* panes content */
-.media{display:flex;gap:18px;align-items:center;height:100%;padding:6px 8px}
-.cover{width:136px;height:136px;border-radius:14px;flex:none;background:linear-gradient(135deg,#ff7a59,#9b5de5 60%,#3a86ff);box-shadow:0 10px 30px -8px rgba(155,93,229,.55)}
-.media .meta{flex:1;min-width:0}
-.media .t{font-size:20px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.media .a{color:var(--mute);font-size:14px;margin-bottom:16px}
-.seek{height:5px;border-radius:3px;background:rgba(255,255,255,.14);position:relative;cursor:pointer}
-.seek i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--accent);width:34%}
-.times{display:flex;justify-content:space-between;font:400 11px var(--mono);color:var(--dim);margin-top:6px}
-.ctl{display:flex;gap:10px;margin-top:10px;align-items:center}
-.ctl button{all:unset;cursor:pointer;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;color:#fff;transition:background .15s}
-.ctl button:hover{background:rgba(255,255,255,.12)}
-.ctl button.pp{background:#fff;color:#000}
-.ctl button.pp:hover{background:var(--accent)}
-.ctl svg{width:18px;height:18px;fill:currentColor}
-.list{display:flex;flex-direction:column;gap:6px;height:100%;overflow:auto;padding-right:2px}
-.row{display:flex;align-items:center;gap:12px;padding:9px 12px;border-radius:12px;background:rgba(255,255,255,.05);font-size:14px;min-width:0}
-.row .k{font:500 10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--dim);width:48px;flex:none}
-.row .v{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.row .r{color:var(--mute);font-size:12px;flex:none}
-.row.tap{cursor:pointer}.row.tap:hover{background:rgba(255,255,255,.1)}
-.sw{width:14px;height:14px;border-radius:4px;flex:none}
-.search{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.06);color:var(--dim);font-size:13px;margin-bottom:8px}
-.rings{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;height:100%;align-content:center}
-.ring{text-align:center}
-.ring svg{width:88px;height:88px;transform:rotate(-90deg)}
-.ring circle{fill:none;stroke-width:8;stroke-linecap:round}
-.ring .bgc{stroke:rgba(255,255,255,.09)}
-.ring .fg{stroke:var(--accent);transition:stroke-dashoffset .9s cubic-bezier(.2,.8,.2,1)}
-.ring b{display:block;margin-top:-58px;font-size:18px;position:relative}
-.ring span{display:block;margin-top:34px;font-size:12px;color:var(--mute)}
-.net{grid-column:1/-1;text-align:center;font:400 12px var(--mono);color:var(--dim)}
-.timer{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
-.timer .big{font:600 56px/1 var(--mono);letter-spacing:-.04em}
-.timer .btns{display:flex;gap:8px}
-.todo .row{cursor:pointer}
-.todo .box{width:18px;height:18px;border-radius:50%;border:2px solid var(--dim);flex:none;display:grid;place-items:center;transition:all .2s}
-.todo .row.done .box{background:var(--ok);border-color:var(--ok)}
-.todo .row.done .box::after{content:"";width:5px;height:9px;border:solid #031;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-1px,-1px)}
-.todo .row.done .v{color:var(--dim);text-decoration:line-through}
-.due{color:var(--bad)!important}
-.shelf{display:grid;grid-template-columns:1.2fr 1fr;gap:14px;height:100%}
-.drop{border:2px dashed var(--accent);border-radius:16px;display:grid;place-items:center;text-align:center;color:#fff;font-weight:500;font-size:14px;gap:6px;padding:10px;transition:background .2s}
-.drop.hot{background:rgba(var(--accent-rgb),.16)}
-.drop svg{width:26px;height:26px;stroke:currentColor;fill:none;stroke-width:1.8}
-.nearby small{display:flex;justify-content:space-between;font:500 10px var(--mono);letter-spacing:.1em;color:var(--dim);margin-bottom:8px}
-.toggle{position:relative;width:38px;height:22px;border-radius:999px;background:rgba(255,255,255,.18);flex:none;transition:background .2s}
-.toggle::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .25s cubic-bezier(.3,1.6,.5,1)}
-.toggle.on{background:var(--accent)}.toggle.on::after{transform:translateX(16px)}
-.swatches{display:flex;gap:8px}
-.swatches button{all:unset;cursor:pointer;width:22px;height:22px;border-radius:50%;border:2px solid transparent;transition:transform .15s}
-.swatches button:hover{transform:scale(1.15)}
-.swatches button[aria-pressed=true]{border-color:#fff}
-@media(max-width:620px){
-  .eyebrow{letter-spacing:.06em;font-size:11px}
-  .screen{height:600px}
-  .island.open{height:470px}
-  .media{flex-direction:column;text-align:center;gap:8px}.cover{width:84px;height:84px}.media .a{margin-bottom:8px}
-  .rings{grid-template-columns:repeat(2,1fr)}.ring svg{width:70px;height:70px}.ring b{margin-top:-48px;font-size:15px}.ring span{margin-top:26px}
-  .shelf{grid-template-columns:1fr}.nearby{display:none}
-}
+.chip[aria-pressed=true]{background:rgba(var(--accent-rgb),.18);border-color:rgba(var(--accent-rgb),.6);color:#fff}
+.chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.statusnote{display:flex;gap:14px;align-items:flex-start;padding:20px 22px;border-radius:var(--r);border:1px solid rgba(255,180,84,.35);background:rgba(255,180,84,.07);margin-top:30px}
+.statusnote i{width:10px;height:10px;border-radius:50%;background:var(--warn);box-shadow:0 0 12px var(--warn);flex:none;margin-top:9px}
+.statusnote p{color:var(--mute);font-size:15px;margin-top:4px}
+.statusnote b{color:var(--fg)}
 
 /* features */
 .head{max-width:700px}
@@ -189,27 +110,17 @@ nav .btn{padding:8px 16px;font-size:14px}
 .card p{color:var(--mute);font-size:15px;margin-top:8px}
 .card code.i{font-size:.8em}
 
-/* launcher demo */
+/* launcher */
 .split{display:grid;grid-template-columns:1fr 1.15fr;gap:48px;align-items:center}
 @media(max-width:900px){.split{grid-template-columns:1fr;gap:32px}}
-.lau{background:#000;border:1px solid var(--line);border-radius:26px;padding:12px;box-shadow:0 30px 80px -30px rgba(var(--accent-rgb),.45),0 0 0 1px rgba(0,0,0,.6)}
-.lau .in{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:14px;background:#141414}
-.lau input{all:unset;flex:1;min-width:0;font-size:17px;color:#fff}
-.lau input::placeholder{color:#59627a}
-.lau .esc{font:500 11px var(--mono);color:var(--dim);padding:3px 8px;border-radius:6px;background:rgba(255,255,255,.07)}
-.lau svg.s{width:18px;height:18px;stroke:var(--mute);fill:none;stroke-width:2}
-.res{min-height:236px;padding:6px 2px 0}
-.sec{font:500 10px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);padding:10px 10px 5px}
-.it{display:flex;align-items:center;gap:12px;padding:9px 10px;border-radius:12px;cursor:pointer}
-.it.sel{background:#141c2e}
-.it .ic{width:30px;height:30px;border-radius:9px;background:#1b2338;display:grid;place-items:center;font-size:15px;flex:none}
-.it .tt{font-size:14.5px;line-height:1.25}.it .ss{font-size:12px;color:var(--dim)}
-.it .go{margin-left:auto;font-size:12px;color:var(--accent);opacity:0}
-.it.sel .go{opacity:1}
-.lau .foot{text-align:center;font-size:11px;color:var(--dim);padding:6px 0 4px}
-.try{display:flex;gap:8px;flex-wrap:wrap;margin-top:22px}
-.try .chip{font-family:var(--mono);font-size:12.5px}
+.swipe{display:none;text-align:center;font-size:13px;color:var(--dim);margin-top:-6px}
+@media(max-width:700px){.swipe{display:block}}
+#launcher .split{grid-template-columns:1fr;gap:34px}
+#launcher .split>div:first-child{max-width:760px}
 .keys{display:grid;grid-template-columns:auto 1fr;gap:10px 16px;margin-top:26px;color:var(--mute);font-size:15px;align-items:center}
+.minilist{margin:18px 0 0;padding:0;list-style:none;display:grid;gap:8px;color:var(--mute);font-size:15px}
+.minilist li{display:flex;gap:10px}
+.minilist li::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent);margin-top:10px;flex:none}
 
 /* steps */
 .steps{counter-reset:s;display:grid;gap:14px;margin-top:40px}
@@ -250,8 +161,7 @@ footer small{display:block;margin-top:34px;color:var(--dim);font-size:13px}
 @media(prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
   .fly,.reveal{animation:none;opacity:1;transform:none;transition:none}
-  .island,.island *,.ring .fg,.toggle,.toggle::after{transition:none!important}
-  .pill .eq b{animation:none;height:8px}
+  .shot{transition:opacity .01s!important;transform:none!important}
 }
 </style>
 </head>
@@ -264,7 +174,7 @@ footer small{display:block;margin-top:34px;color:var(--dim);font-size:13px}
       <a href="#features">Features</a>
       <a href="#launcher">Launcher</a>
       <a href="#shelf">Shelf</a>
-      <a href="#install">Install</a>
+      <a href="#download">Download</a>
       <a href="#config">Config</a>
     </div>
     <a class="btn" href="https://github.com/Sala-Lander/DynamicWinNotch" target="_blank" rel="noopener">GitHub</a>
@@ -272,132 +182,23 @@ footer small{display:block;margin-top:34px;color:var(--dim);font-size:13px}
 </nav>
 
 <header class="hero wrap" id="top">
-  <div class="eyebrow fly d1">Windows 10 / 11 · open source · written in Rust</div>
+  <div class="eyebrow fly d1">Windows 10 / 11 · free · open source</div>
   <h1 class="fly d2">The notch<span>Windows never had.</span></h1>
   <p class="lead fly d3">A matte-black pill at the top of your screen. Hover it and it springs open into media, clipboard, system stats, timers, tasks, your agenda, a file shelf and a launcher.</p>
   <div class="cta fly d4">
-    <a class="btn primary" href="#install">Get it running</a>
+    <a class="btn primary" href="https://github.com/Sala-Lander/DynamicWinNotch/releases/latest" target="_blank" rel="noopener">Download for Windows</a>
     <a class="btn" href="https://github.com/Sala-Lander/DynamicWinNotch" target="_blank" rel="noopener">View source</a>
   </div>
 
-  <div class="stagewrap fly d4">
-    <div class="panehint">
-      <span>Trigger a peek:</span>
-      <div class="peeks" id="peeks">
-        <button class="chip" data-p="power">Low battery</button>
-        <button class="chip" data-p="volume">Volume</button>
-        <button class="chip" data-p="task">Task due</button>
-        <button class="chip" data-p="notif">Notification</button>
-        <button class="chip" data-p="caps">Caps Lock</button>
-      </div>
-    </div>
-
-    <div class="screen" id="screen">
+  <div class="stagewrap fly d4" id="tour">
+    <div class="ctrls" id="tourTabs" role="group" aria-label="Tabs"><span class="lbl">Tabs</span></div>
+    <div class="ctrls" id="tourPeeks" role="group" aria-label="Peeks"><span class="lbl">Peeks</span></div>
+    <div class="screen tall">
       <div class="topbar"></div>
-      <div class="desk-folder" aria-hidden="true"><i></i>Q3 Reports</div>
-      <div class="hint" id="hint">Hover the pill. Or tap it.</div>
-
-      <div class="island" id="island" role="group" aria-label="Notch Island live demo" tabindex="0">
-        <div class="pill" id="pill">
-          <span class="dot"></span>
-          <span class="ic" id="pic"></span>
-          <span class="eq" aria-hidden="true"><b></b><b></b><b></b></span>
-          <span class="txt" id="ptxt">Golden Hour · JVKE</span>
-        </div>
-
-        <div class="panel">
-          <div class="tabs" role="tablist" id="tabs"></div>
-
-          <div class="pane" data-pane="Media">
-            <div class="media">
-              <div class="cover"></div>
-              <div class="meta">
-                <div class="t">Golden Hour</div>
-                <div class="a">JVKE</div>
-                <div class="seek" id="seek"><i id="seekfill"></i></div>
-                <div class="times"><span id="tcur">1:12</span><span>3:29</span></div>
-                <div class="ctl">
-                  <button aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zM20 6v12L9.5 12z"/></svg></button>
-                  <button class="pp" id="pp" aria-label="Play or pause"><svg viewBox="0 0 24 24" id="ppsvg"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
-                  <button aria-label="Next"><svg viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM4 6l10.5 6L4 18z"/></svg></button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="pane" data-pane="Clipboard">
-            <div class="list">
-              <div class="search">⌕ Search clipboard history</div>
-              <div class="row tap"><span class="k">Text</span><span class="v">call Anna due 17:00</span><span class="r">copy</span></div>
-              <div class="row tap"><span class="k">Link</span><span class="v">github.com/Sala-Lander/DynamicWinNotch</span><span class="r">copy</span></div>
-              <div class="row tap"><span class="k">Colour</span><span class="sw" style="background:#7aa8ff"></span><span class="v">#7AA8FF</span><span class="r">pinned</span></div>
-              <div class="row tap"><span class="k">File</span><span class="v">Q3 Report.xlsx</span><span class="r">copy</span></div>
-            </div>
-          </div>
-
-          <div class="pane" data-pane="System">
-            <div class="rings" id="rings"></div>
-          </div>
-
-          <div class="pane" data-pane="Timer">
-            <div class="timer">
-              <div class="big" id="tbig">05:00</div>
-              <div class="btns"><button class="chip" id="tstart">Start</button><button class="chip" id="treset">Reset</button></div>
-            </div>
-          </div>
-
-          <div class="pane" data-pane="Tasks">
-            <div class="list todo" id="todo">
-              <div class="row"><span class="box"></span><span class="v">Call Anna</span><span class="r due">17:00</span></div>
-              <div class="row"><span class="box"></span><span class="v">Push release notes</span><span class="r">20:00</span></div>
-              <div class="row done"><span class="box"></span><span class="v">Renew domain</span><span class="r">done</span></div>
-            </div>
-          </div>
-
-          <div class="pane" data-pane="Agenda">
-            <div class="list">
-              <div class="row"><span class="k">09:30</span><span class="v">Standup</span><span class="r">Today</span></div>
-              <div class="row"><span class="k">13:00</span><span class="v">Lunch with Mia</span><span class="r">Today</span></div>
-              <div class="row"><span class="k">16:15</span><span class="v">Design review</span><span class="r">Today</span></div>
-              <div class="row"><span class="k">All day</span><span class="v">Release day</span><span class="r">Fri</span></div>
-            </div>
-          </div>
-
-          <div class="pane" data-pane="Shelf">
-            <div class="shelf">
-              <div class="drop" id="drop">
-                <div><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></div>
-                <div id="droptxt">Release to add</div>
-              </div>
-              <div class="nearby">
-                <small><span>NEARBY</span><span>2</span></small>
-                <div class="list">
-                  <div class="row tap" data-send><span class="v">Sala-Lander Phone</span></div>
-                  <div class="row tap" data-send><span class="v">Studio-PC</span></div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="pane" data-pane="Settings">
-            <div class="list">
-              <div class="row"><span class="v">Accent colour</span>
-                <span class="swatches" id="sw">
-                  <button style="background:#7aa8ff" data-c="122,168,255" aria-pressed="true" aria-label="Blue"></button>
-                  <button style="background:#ff5d6c" data-c="255,93,108" aria-pressed="false" aria-label="Red"></button>
-                  <button style="background:#3ddc84" data-c="61,220,132" aria-pressed="false" aria-label="Green"></button>
-                  <button style="background:#ffb454" data-c="255,180,84" aria-pressed="false" aria-label="Amber"></button>
-                  <button style="background:#b48cff" data-c="180,140,255" aria-pressed="false" aria-label="Violet"></button>
-                </span></div>
-              <div class="row tap" data-toggle><span class="v">Open on hover</span><span class="toggle on"></span></div>
-              <div class="row tap" data-toggle><span class="v">Peeks</span><span class="toggle on"></span></div>
-              <div class="row tap" data-toggle><span class="v">UI sounds</span><span class="toggle"></span></div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <div class="scroller"><div class="shotwrap"><img class="shot" alt=""><img class="shot" alt=""></div></div>
     </div>
-
+    <p class="cap" id="tourCap" aria-live="polite"></p>
+    <p class="swipe">Swipe the screen sideways to see the whole island.</p>
   </div>
 </header>
 
@@ -415,7 +216,7 @@ footer small{display:block;margin-top:34px;color:var(--dim);font-size:13px}
     <div class="card reveal"><span class="tag">System</span><h3>Live gauges</h3><p>CPU, GPU, memory and battery, charge state and live network speed.</p></div>
     <div class="card reveal"><span class="tag">Timer</span><h3>Countdown, stopwatch, reminders</h3><p>Up to five pending reminders at once, one wake-up per second and only while a timer runs.</p></div>
     <div class="card reveal"><span class="tag">Tasks</span><h3>A checklist with due times</h3><p>Type <code class="i">call Anna due 17:00</code>. The island peeks before a task is due and again when it is.</p></div>
-    <div class="card reveal"><span class="tag">Agenda</span><h3>Calendar and weather</h3><p>Google Calendar, an <code class="i">.ics</code> file or a webcal address, with today's weather and a month planner.</p></div>
+    <div class="card reveal"><span class="tag">Agenda</span><h3>Calendar and weather</h3><p>Upcoming events from an <code class="i">.ics</code> file or a webcal address, with today's weather and a month planner. Google Calendar sign-in is not approved by Google yet.</p></div>
     <div class="card reveal"><span class="tag">Shelf</span><h3>A parking spot for files</h3><p>Drag files towards the notch, drag them out into other apps later. Only ever copies, never moves or deletes originals.</p></div>
     <div class="card reveal"><span class="tag">Settings</span><h3>Six tidy categories</h3><p>Look &amp; feel, General, Peeks, Sounds, Focus &amp; games, Data. Changes apply instantly and are saved to <code class="i">config.ini</code>.</p></div>
   </div>
@@ -432,31 +233,27 @@ footer small{display:block;margin-top:34px;color:var(--dim);font-size:13px}
     <div class="reveal">
       <div class="eyebrow">Launcher</div>
       <h2>Calculate, launch, find, paste and send.</h2>
-      <p class="lead" style="margin-top:16px">Press <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Space</kbd> anywhere. This one is a small working copy: type, or pick an example.</p>
-      <div class="try" id="try">
-        <button class="chip" data-q="sqrt(16)+1">sqrt(16)+1</button>
-        <button class="chip" data-q="5 km in miles">5 km in miles</button>
-        <button class="chip" data-q="72 f to c">72 f to c</button>
-        <button class="chip" data-q=":party">:party</button>
-        <button class="chip" data-q="gh rust">gh rust</button>
-        <button class="chip" data-q="note buy milk">note buy milk</button>
-      </div>
+      <p class="lead" style="margin-top:16px">Press <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Space</kbd> anywhere. A search panel drops out of the notch with results in sections: Calculator, Apps, Files, Web and Clipboard.</p>
+      <ul class="minilist">
+        <li><span><strong>Maths and conversions:</strong> <code class="i">sqrt(16)+1</code>, <code class="i">5 km in miles</code>, <code class="i">72 f to c</code>, <code class="i">20 usd in eur</code> (ECB daily rates).</span></li>
+        <li><span><strong>Web:</strong> search Google, open an address, or use a prefix: <code class="i">yt</code>, <code class="i">maps</code>, <code class="i">wiki</code>, <code class="i">gh</code>.</span></li>
+        <li><span><strong>Files:</strong> uses Windows Search, with actions per file.</span></li>
+        <li><span><strong>Emoji:</strong> type <code class="i">:party</code>, press Enter to paste.</span></li>
+      </ul>
       <div class="keys">
-        <span><kbd>↑</kbd> <kbd>↓</kbd></span><span>move through results</span>
+        <span><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Tab</kbd></span><span>move through results</span>
         <span><kbd>Enter</kbd></span><span>run the selected result</span>
         <span><kbd>Esc</kbd></span><span>close</span>
       </div>
     </div>
-    <div class="reveal">
-      <div class="lau" id="lau">
-        <div class="in">
-          <svg class="s" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <input id="lq" type="text" placeholder="Search apps, files, the web…" autocomplete="off" spellcheck="false" aria-label="Launcher demo search">
-          <span class="esc">Esc</span>
-        </div>
-        <div class="res" id="lres"></div>
-        <div class="foot">↑↓ navigate · ↵ open · esc close</div>
+    <div class="reveal" id="lau">
+      <div class="ctrls" id="lauTabs" role="group" aria-label="Launcher examples"></div>
+      <div class="screen short">
+        <div class="topbar"></div>
+        <div class="scroller"><div class="shotwrap"><img class="shot" alt=""><img class="shot" alt=""></div></div>
       </div>
+      <p class="cap" id="lauCap" aria-live="polite"></p>
+      <p class="swipe">Swipe the screen sideways to see the whole panel.</p>
     </div>
   </div>
 </section>
@@ -479,23 +276,21 @@ footer small{display:block;margin-top:34px;color:var(--dim);font-size:13px}
   </div>
 </section>
 
-<section id="install">
+<section id="download">
   <div class="head reveal">
-    <div class="eyebrow">Install</div>
-    <h2>From source to pill in five minutes.</h2>
-    <p class="lead">Notch Island builds into one self-contained <code class="i">notch-island.exe</code>. It is not code-signed, so SmartScreen may warn on first run.</p>
-    <div class="reqs"><span>Windows 10 1809+ or Windows 11</span><span>Rust 1.75+ (stable)</span><span>MSVC build tools</span></div>
+    <div class="eyebrow">Download</div>
+    <h2>One file. No installer, no build.</h2>
+    <p class="lead">Grab <code class="i">notch-island.exe</code> from the latest GitHub release and double-click it. The pill appears at the top centre of your primary screen.</p>
+    <div class="cta" style="justify-content:flex-start"><a class="btn primary" href="https://github.com/Sala-Lander/DynamicWinNotch/releases/latest" target="_blank" rel="noopener">Download latest release</a><a class="btn" href="https://github.com/Sala-Lander/DynamicWinNotch/releases" target="_blank" rel="noopener">All releases</a></div>
+    <div class="reqs"><span>Windows 10 1809+ or Windows 11</span><span>Single .exe</span><span>No account</span></div>
   </div>
   <div class="steps">
-    <div class="step reveal"><div><h3>Get the code</h3>
-      <div class="code"><button class="copy" type="button">Copy</button>git clone https://github.com/Sala-Lander/DynamicWinNotch.git
-cd DynamicWinNotch</div></div></div>
-    <div class="step reveal"><div><h3>Build it</h3>
-      <p>Either double-click <code class="i">BUILD.bat</code> (builds <code class="i">x86_64-pc-windows-msvc</code>) or run:</p>
-      <div class="code"><button class="copy" type="button">Copy</button>cargo build --release</div>
-      <p>Prefer MinGW? <code class="i">config.toml</code> builds <code class="i">x86_64-pc-windows-gnu</code> and needs a mingw-w64 <code class="i">gcc</code> on your PATH.</p></div></div>
+    <div class="step reveal"><div><h3>Download</h3>
+      <p>Open the <a href="https://github.com/Sala-Lander/DynamicWinNotch/releases/latest" target="_blank" rel="noopener">latest release</a> and download <code class="i">notch-island.exe</code> from the Assets list. Put it anywhere, for example in its own folder.</p></div></div>
     <div class="step reveal"><div><h3>Run it</h3>
-      <p>Start <code class="i">target\release\notch-island.exe</code>. The pill appears at the top centre of your primary screen, and a short setup opens: island and text size, weather location, Google Calendar and notices. Every step can be skipped, and you can run it again from the tray menu (<strong>Run setup</strong>).</p></div></div>
+      <p>Double-click the file. The app is not code-signed yet, so Windows SmartScreen may warn on first run: choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p></div></div>
+    <div class="step reveal"><div><h3>Do the short setup</h3>
+      <p>On first start the island opens a short setup: island and text size, weather location and notices. Every step can be skipped, and you can run it again from the tray menu (<strong>Run setup</strong>).</p></div></div>
     <div class="step reveal"><div><h3>Learn the moves</h3>
       <div class="tw"><table>
         <tr><td>Expand</td><td>Hover or click the pill. Move away to collapse.</td></tr>
@@ -506,21 +301,13 @@ cd DynamicWinNotch</div></div></div>
       </table></div></div></div>
   </div>
 
-  <div class="reveal" style="margin-top:34px">
-    <details>
-      <summary>Optional: Google Calendar sign-in</summary>
-      <div class="body">
-        Builds made with <code class="i">NOTCH_GOOGLE_CLIENT_ID</code> and <code class="i">NOTCH_GOOGLE_CLIENT_SECRET</code> set before <code class="i">cargo build</code> offer one-click sign-in. Without them, create a free client once (no billing needed):
-        <ul>
-          <li>Open the Google Cloud console and create a project.</li>
-          <li>APIs &amp; Services, Library: enable <strong>Google Calendar API</strong>.</li>
-          <li>OAuth consent screen: External, fill in the app name and your e-mail, add yourself as a test user, then publish it so Google does not ask for re-approval every 7 days.</li>
-          <li>Credentials, Create credentials, OAuth client ID, <strong>Desktop app</strong>.</li>
-          <li>Paste the client ID and secret in the setup (or in <code class="i">config.ini</code>) and click <strong>Sign in with Google</strong>.</li>
-        </ul>
-        The refresh token is stored in <code class="i">google.txt</code> next to <code class="i">config.ini</code>. Delete that file to sign out.
-      </div>
-    </details>
+  <div class="statusnote reveal">
+    <i aria-hidden="true"></i>
+    <div><b>Google Calendar sign-in</b>
+      <p>Status: <b>not approved by Google yet.</b> Until it is, add your calendar as an <code class="i">.ics</code> file or a webcal address in Settings, Data.</p></div>
+  </div>
+
+  <div class="reveal" style="margin-top:22px">
     <details>
       <summary>Good to know (limitations)</summary>
       <div class="body"><ul>
@@ -532,6 +319,16 @@ cd DynamicWinNotch</div></div></div>
         <li>Game-bar FPS needs administrator rights or membership of <em>Performance Log Users</em>.</li>
         <li>Clicking a file in the launcher copies its path, not the file.</li>
       </ul></div>
+    </details>
+    <details>
+      <summary>For developers: build it yourself</summary>
+      <div class="body">
+        Needs Rust 1.75+ (stable) and the MSVC build tools. <code class="i">BUILD.bat</code> builds <code class="i">x86_64-pc-windows-msvc</code>; <code class="i">config.toml</code> builds the GNU target and needs a mingw-w64 <code class="i">gcc</code> on your PATH.
+        <div class="code"><button class="copy" type="button">Copy</button>git clone https://github.com/Sala-Lander/DynamicWinNotch.git
+cd DynamicWinNotch
+cargo build --release
+<span class="c"># result: target\release\notch-island.exe</span></div>
+      </div>
     </details>
   </div>
 </section>
@@ -550,7 +347,7 @@ cd DynamicWinNotch</div></div></div>
       <tr><td>Peeks</td><td><code class="i">auto_peek</code> · <code class="i">power_alerts</code> · <code class="i">notifications</code> · <code class="i">volume_peek</code> · <code class="i">brightness_peek</code> · <code class="i">lock_peek</code> · <code class="i">bt_peek</code> · <code class="i">download_peek</code> · <code class="i">wifi_peek</code> · <code class="i">shelf_peek</code></td></tr>
       <tr><td>Focus</td><td><code class="i">dnd</code> (off, on, games) · <code class="i">hide_fullscreen</code> · <code class="i">fullscreen_mode</code> (hide, gamebar) · <code class="i">gamebar_items</code> · <code class="i">ping_host</code></td></tr>
       <tr><td>Data</td><td><code class="i">history_size</code> · <code class="i">clip_images</code> · <code class="i">image_budget_mb</code> · <code class="i">privacy_filter</code> · <code class="i">net_speed</code> · <code class="i">downloads_dir</code></td></tr>
-      <tr><td>Agenda</td><td><code class="i">agenda_source</code> · <code class="i">agenda_days</code> · <code class="i">agenda_lead_min</code> · <code class="i">weather_lat</code> · <code class="i">weather_lon</code> · <code class="i">week_start</code> · <code class="i">clock_24h</code> · <code class="i">google_calendars</code></td></tr>
+      <tr><td>Agenda</td><td><code class="i">agenda_source</code> · <code class="i">agenda_days</code> · <code class="i">agenda_lead_min</code> · <code class="i">weather_lat</code> · <code class="i">weather_lon</code> · <code class="i">week_start</code> · <code class="i">clock_24h</code></td></tr>
       <tr><td>Nearby</td><td><code class="i">nearby_receive</code> · <code class="i">nearby_folder</code> · <code class="i">nearby_pin</code></td></tr>
     </table>
   </div>
@@ -563,8 +360,8 @@ cd DynamicWinNotch</div></div></div>
     <div class="big">Give your desktop <span>a notch.</span></div>
     <p>Free, open source and built to cost nothing while it sits there.</p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/Sala-Lander/DynamicWinNotch" target="_blank" rel="noopener">github.com/Sala-Lander/DynamicWinNotch</a>
-      <a class="btn" href="#top">Back to the top</a>
+      <a class="btn primary" href="https://github.com/Sala-Lander/DynamicWinNotch/releases/latest" target="_blank" rel="noopener">Download for Windows</a>
+      <a class="btn" href="https://github.com/Sala-Lander/DynamicWinNotch" target="_blank" rel="noopener">github.com/Sala-Lander/DynamicWinNotch</a>
     </div>
     <small>Notch Island is an independent project and is not affiliated with Apple or Microsoft.</small>
   </div>
@@ -575,9 +372,9 @@ cd DynamicWinNotch</div></div></div>
   "use strict";
   var $ = function(s,r){return (r||document).querySelector(s)};
   var $$ = function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))};
-  var root = document.documentElement;
+  var reduce = window.matchMedia && matchMedia("(prefers-reduced-motion:reduce)").matches;
 
-  /* ---------- scroll reveal ---------- */
+  /* scroll reveal */
   if("IntersectionObserver" in window){
     var io = new IntersectionObserver(function(es){
       es.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add("in"); io.unobserve(e.target);} });
@@ -585,203 +382,66 @@ cd DynamicWinNotch</div></div></div>
     $$(".reveal").forEach(function(el,i){ el.style.transitionDelay=(i%4)*60+"ms"; io.observe(el); });
   } else { $$(".reveal").forEach(function(el){el.classList.add("in")}); }
 
-  /* ---------- island demo ---------- */
-  var island=$("#island"), pill=$("#pill"), ptxt=$("#ptxt"), pic=$("#pic"), hint=$("#hint");
-  var tabsEl=$("#tabs"), panes=$$(".pane");
-  var names=panes.map(function(p){return p.dataset.pane});
-  var curTab=0, hoverT=null, leaveT=null, peekT=null, pinned=false;
-  var idleText="Golden Hour · JVKE";
-
-  names.forEach(function(n,i){
-    var b=document.createElement("button");
-    b.type="button"; b.textContent=n; b.setAttribute("role","tab");
-    b.addEventListener("click",function(e){e.stopPropagation(); selectTab(i);});
-    tabsEl.appendChild(b);
-  });
-  function selectTab(i){
-    curTab=i;
-    $$("button",tabsEl).forEach(function(b,j){b.setAttribute("aria-selected",j===i?"true":"false")});
-    panes.forEach(function(p,j){p.classList.toggle("on",j===i)});
-    if(names[i]==="System") drift(true);
-  }
-  selectTab(0);
-
-  function open(){ clearTimeout(leaveT); endPeek(); island.classList.add("open"); hint.style.opacity="0"; }
-  function close(){ island.classList.remove("open"); }
-  var canHover = window.matchMedia && matchMedia("(hover:hover)").matches;
-  island.addEventListener("mouseenter",function(){ if(!canHover) return; clearTimeout(leaveT); hoverT=setTimeout(open,90); });
-  island.addEventListener("mouseleave",function(){ if(!canHover) return; clearTimeout(hoverT); leaveT=setTimeout(function(){ if(!pinned) close(); },380); });
-  island.addEventListener("click",function(){ if(!island.classList.contains("open")) open(); });
-  island.addEventListener("keydown",function(e){
-    if(e.key==="Enter"||e.key===" "){ if(!island.classList.contains("open")){e.preventDefault();open();} }
-    if(e.key==="Escape") close();
-  });
-  document.addEventListener("click",function(e){ if(!island.contains(e.target) && !e.target.closest("#peeks")) close(); });
-  window.addEventListener("keydown",function(e){ if(e.key==="Escape") close(); });
-
-  /* peeks */
-  var PEEKS={
-    power:{ic:"▮",bg:"#ff5d6c",fg:"#2a0006",t:"Low battery · 19% remaining"},
-    volume:{ic:"♪",bg:"#7aa8ff",fg:"#06101f",t:"Volume · 78%"},
-    task:{ic:"✓",bg:"#ffb454",fg:"#2a1800",t:"Task due soon · Call Anna 17:00"},
-    notif:{ic:"✉",bg:"#b48cff",fg:"#150a2a",t:"Slack · Message from Mia"},
-    caps:{ic:"⇪",bg:"#3ddc84",fg:"#031",t:"Caps Lock on"}
-  };
-  function endPeek(){ clearTimeout(peekT); island.classList.remove("peek"); ptxt.textContent=idleText; }
-  $$("#peeks .chip").forEach(function(c){
-    c.addEventListener("click",function(e){
-      e.stopPropagation();
-      var p=PEEKS[c.dataset.p]; close(); clearTimeout(peekT);
-      pic.textContent=p.ic; pic.style.background=p.bg; pic.style.color=p.fg;
-      ptxt.textContent=p.t; island.classList.add("peek"); hint.style.opacity="0";
-      peekT=setTimeout(endPeek,2600);
+  /* Screenshot player: crossfades real screenshots of the app, with an optional auto tour. */
+  function player(o){
+    var imgs=$$(".shot",o.screen), front=0, cur=-1, timer=null, touched=false, visible=true;
+    var scroller=$(".scroller",o.screen), btns={};
+    o.items.forEach(function(it){
+      var b=document.createElement("button"); b.type="button"; b.className="chip"; b.textContent=it.label; b.setAttribute("aria-pressed","false");
+      b.addEventListener("click",function(){ touched=true; stop(); show(it.k); });
+      (o.groups?o.groups[it.g]:o.ctrls).appendChild(b); btns[it.k]=b;
+      var pre=new Image(); pre.src="assets/"+it.img+".webp";
     });
-  });
-
-  /* media */
-  var playing=true, secs=72;
-  var tcur=$("#tcur"), fill=$("#seekfill"), ppsvg=$("#ppsvg");
-  function fmt(s){return Math.floor(s/60)+":"+("0"+(s%60)).slice(-2)}
-  setInterval(function(){ if(!playing) return; secs=(secs+1)%209; tcur.textContent=fmt(secs); fill.style.width=(secs/209*100)+"%"; },1000);
-  $("#pp").addEventListener("click",function(){
-    playing=!playing;
-    ppsvg.innerHTML=playing?'<path d="M7 5h4v14H7zM13 5h4v14h-4z"/>':'<path d="M8 5v14l11-7z"/>';
-    $(".eq",pill).style.visibility=playing?"visible":"hidden";
-  });
-  $("#seek").addEventListener("click",function(e){
-    var r=this.getBoundingClientRect(); secs=Math.round((e.clientX-r.left)/r.width*209);
-    tcur.textContent=fmt(secs); fill.style.width=(secs/209*100)+"%";
-  });
-
-  /* system rings */
-  var ringsEl=$("#rings"), ringData=[["CPU",23],["GPU",11],["RAM",58],["Battery",72]], C=2*Math.PI*36;
-  ringsEl.innerHTML=ringData.map(function(r){
-    return '<div class="ring"><svg viewBox="0 0 88 88"><circle class="bgc" cx="44" cy="44" r="36"/><circle class="fg" cx="44" cy="44" r="36" stroke-dasharray="'+C+'" stroke-dashoffset="'+C+'"/></svg><b>0%</b><span>'+r[0]+'</span></div>';
-  }).join("")+'<div class="net" id="net">↓ 4.2 MB/s &nbsp; ↑ 0.6 MB/s</div>';
-  function drift(first){
-    if(names[curTab]!=="System") return;
-    $$(".ring",ringsEl).forEach(function(el,i){
-      var v=ringData[i][1];
-      if(i<3) v=Math.max(3,Math.min(96,Math.round(v+(Math.random()*18-9))));
-      ringData[i][1]=v;
-      $(".fg",el).style.strokeDashoffset=C*(1-v/100); $("b",el).textContent=v+"%";
-    });
-    $("#net").innerHTML="↓ "+(Math.random()*9+.5).toFixed(1)+" MB/s &nbsp; ↑ "+(Math.random()*1.6+.1).toFixed(1)+" MB/s";
-  }
-  setInterval(drift,1600);
-
-  /* timer */
-  var left=300, tick=null, tbig=$("#tbig"), tstart=$("#tstart");
-  function showT(){ tbig.textContent=("0"+Math.floor(left/60)).slice(-2)+":"+("0"+(left%60)).slice(-2); }
-  tstart.addEventListener("click",function(){
-    if(tick){ clearInterval(tick); tick=null; tstart.textContent="Start"; return; }
-    tstart.textContent="Pause";
-    tick=setInterval(function(){ left=Math.max(0,left-1); showT(); if(!left){clearInterval(tick);tick=null;tstart.textContent="Start";} },1000);
-  });
-  $("#treset").addEventListener("click",function(){ left=300; showT(); if(tick){clearInterval(tick);tick=null;tstart.textContent="Start";} });
-
-  /* tasks, settings */
-  $$("#todo .row").forEach(function(r){ r.addEventListener("click",function(){ r.classList.toggle("done"); }); });
-  $$("[data-toggle]").forEach(function(r){ r.addEventListener("click",function(){ $(".toggle",r).classList.toggle("on"); }); });
-  $$("#sw button").forEach(function(b){
-    b.addEventListener("click",function(){
-      $$("#sw button").forEach(function(x){x.setAttribute("aria-pressed","false")});
-      b.setAttribute("aria-pressed","true");
-      var rgb=b.dataset.c.split(",");
-      root.style.setProperty("--accent","rgb("+b.dataset.c+")");
-      root.style.setProperty("--accent-rgb",b.dataset.c);
-    });
-  });
-
-  /* shelf */
-  var drop=$("#drop"), droptxt=$("#droptxt");
-  ["dragenter","dragover"].forEach(function(ev){ drop.addEventListener(ev,function(e){e.preventDefault();drop.classList.add("hot");}); });
-  ["dragleave","drop"].forEach(function(ev){ drop.addEventListener(ev,function(e){e.preventDefault();drop.classList.remove("hot");}); });
-  drop.addEventListener("drop",function(e){
-    var n=(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length)||1;
-    droptxt.textContent="Added "+n+(n>1?" items":" item")+" to the shelf";
-  });
-  $$("[data-send]").forEach(function(r){ r.addEventListener("click",function(){
-    var v=$(".v",r); var o=v.textContent; v.textContent="Sent to "+o; setTimeout(function(){v.textContent=o},1600);
-  }); });
-
-  /* ---------- launcher demo ---------- */
-  var lq=$("#lq"), lres=$("#lres"), items=[], sel=0;
-  var APPS=[["Calculator","App","🧮"],["Notepad","App","📝"],["Spotify","App","🎵"],["Visual Studio Code","App","💻"],["Firefox","App","🌐"],["Windows Terminal","App","▣"],["Paint","App","🎨"]];
-  var FILES=[["Q3 Report.xlsx","Documents · Reports","📊"],["shelf notes.txt","Desktop","📄"],["Notch Island demo.mp4","Videos","🎬"],["budget 2026.xlsx","Documents","📊"],["Anna invoice.pdf","Downloads","📕"]];
-  var EMOJI={party:"🎉",fire:"🔥",heart:"❤️",smile:"😄",rocket:"🚀",thumbsup:"👍",star:"⭐",sparkles:"✨"};
-  var WEB={yt:["YouTube","youtube.com"],maps:["Maps","maps.google.com"],wiki:["Wikipedia","wikipedia.org"],gh:["GitHub","github.com"]};
-  var UNITS={km:["len",1000],m:["len",1],mi:["len",1609.344],miles:["len",1609.344],mile:["len",1609.344],ft:["len",.3048],
-             kg:["mass",1],lb:["mass",.45359237],lbs:["mass",.45359237],g:["mass",.001]};
-  function safeCalc(s){
-    var t=s.replace(/\s+/g,"").toLowerCase().replace(/,/g,".").replace(/\^/g,"**");
-    var chk=t.replace(/sqrt/g,"");
-    if(!/^[0-9+\-*\/().%]+$/.test(chk)||!/[0-9]/.test(chk)) return null;   // digits, operators, brackets and sqrt only
-    if(!/[+\-*\/%^]|sqrt/.test(s)) return null;                             // a bare number is not a sum
-    try{ var v=Function('"use strict";return ('+t.replace(/sqrt/g,"Math.sqrt")+')')(); return (typeof v==="number"&&isFinite(v))?v:null; }catch(e){return null}
-  }
-  function num(v){ return (Math.round(v*1e6)/1e6).toString(); }
-  function convert(s){
-    var m=s.trim().toLowerCase().match(/^(-?\d+(?:[.,]\d+)?)\s*([a-z]+)\s+(?:in|to)\s+([a-z]+)$/); if(!m) return null;
-    var v=parseFloat(m[1].replace(",",".")), a=m[2], b=m[3];
-    if((a==="f"&&b==="c")) return [num((v-32)*5/9)+" °C"];
-    if((a==="c"&&b==="f")) return [num(v*9/5+32)+" °F"];
-    if(UNITS[a]&&UNITS[b]&&UNITS[a][0]===UNITS[b][0]) return [num(v*UNITS[a][1]/UNITS[b][1])+" "+b];
-    return null;
-  }
-  function build(q){
-    var out=[], s=q.trim(), low=s.toLowerCase();
-    if(!s){
-      out.push({sec:"Recent",ic:"🧮",t:"Calculator",s:"App",go:"Open"});
-      out.push({ic:"💻",t:"Visual Studio Code",s:"App",go:"Open"});
-      out.push({ic:"📊",t:"Q3 Report.xlsx",s:"Documents · Reports",go:"Copy path"});
-      out.push({sec:"Clipboard",ic:"📋",t:"call Anna due 17:00",s:"Text",go:"Paste"});
-      return out;
+    function idx(k){ for(var i=0;i<o.items.length;i++) if(o.items[i].k===k) return i; return 0; }
+    function show(k){
+      var i=idx(k); if(i===cur) return; cur=i; var it=o.items[i];
+      var nxt=imgs[1-front], old=imgs[front];
+      nxt.src="assets/"+it.img+".webp"; nxt.alt=it.alt||it.cap.replace(/<[^>]+>/g,"");
+      nxt.classList.add("on"); old.classList.remove("on"); front=1-front;
+      Object.keys(btns).forEach(function(x){ btns[x].setAttribute("aria-pressed",x===k?"true":"false"); });
+      o.cap.innerHTML=it.cap;
     }
-    var cv=convert(s), cl=cv?null:safeCalc(s);
-    if(cv) out.push({sec:"Calculator",ic:"＝",t:"= "+cv[0],s:s,go:"Copy"});
-    else if(cl!==null) out.push({sec:"Calculator",ic:"＝",t:"= "+num(cl),s:s,go:"Copy"});
-    if(low.charAt(0)===":"){
-      var k=low.slice(1), e=Object.keys(EMOJI).filter(function(x){return x.indexOf(k)===0});
-      e.forEach(function(x,i){ out.push({sec:i?null:"Emoji",ic:EMOJI[x],t:":"+x,s:"Emoji",go:"Copy"}); });
-    }
-    var note=low.match(/^(?:note|remind)\s+(.+)$/);
-    if(note) out.push({sec:"Quick action",ic:"✎",t:"Add note: "+note[1],s:"Saved to your notes",go:"Add"});
-    var wp=low.match(/^(yt|maps|wiki|gh)\s+(.+)$/);
-    var apps=APPS.filter(function(a){return a[0].toLowerCase().indexOf(low)>-1});
-    apps.slice(0,3).forEach(function(a,i){ out.push({sec:i?null:"Apps",ic:a[2],t:a[0],s:a[1],go:"Open"}); });
-    var files=FILES.filter(function(a){return a[0].toLowerCase().indexOf(low)>-1});
-    files.slice(0,3).forEach(function(a,i){ out.push({sec:i?null:"Files",ic:a[2],t:a[0],s:a[1],go:"Copy path"}); });
-    if(wp) out.push({sec:"Web",ic:"↗",t:WEB[wp[1]][0]+": "+wp[2],s:WEB[wp[1]][1],go:"Open"});
-    else if(!out.length||(cl===null&&!cv&&low.charAt(0)!==":"&&!note)) out.push({sec:"Web",ic:"G",t:"Search Google for “"+s+"”",s:"google.com",go:"Open"});
-    return out;
+    function centre(){ if(scroller.scrollWidth>scroller.clientWidth) scroller.scrollLeft=(scroller.scrollWidth-scroller.clientWidth)/2; }
+    function next(){ if(!visible||document.hidden) return; show(o.items[(cur+1)%o.items.length].k); }
+    function start(){ if(o.auto&&!touched&&!reduce&&!timer) timer=setInterval(next,o.every||3200); }
+    function stop(){ clearInterval(timer); timer=null; }
+    o.screen.addEventListener("mouseenter",stop); o.screen.addEventListener("mouseleave",start);
+    if("IntersectionObserver" in window){ new IntersectionObserver(function(es){ visible=es[0].isIntersecting; },{threshold:.2}).observe(o.screen); }
+    window.addEventListener("resize",centre); centre();
+    show(o.items[0].k); setTimeout(centre,300); start();
   }
-  function esc(x){return String(x).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
-  function render(){
-    items=build(lq.value);
-    if(sel>=items.length) sel=0;
-    lres.innerHTML=items.map(function(it,i){
-      return (it.sec?'<div class="sec">'+esc(it.sec)+'</div>':'')+
-        '<div class="it'+(i===sel?' sel':'')+'" data-i="'+i+'"><span class="ic">'+esc(it.ic)+'</span><div><div class="tt">'+esc(it.t)+'</div><div class="ss">'+esc(it.s)+'</div></div><span class="go">↵ '+esc(it.go)+'</span></div>';
-    }).join("");
-  }
-  lq.addEventListener("input",function(){sel=0;render()});
-  lq.addEventListener("keydown",function(e){
-    if(e.key==="ArrowDown"||(e.key==="Tab"&&!e.shiftKey)){e.preventDefault();sel=(sel+1)%items.length;render();}
-    else if(e.key==="ArrowUp"||(e.key==="Tab"&&e.shiftKey)){e.preventDefault();sel=(sel-1+items.length)%items.length;render();}
-    else if(e.key==="Enter"){ run(sel); }
-    else if(e.key==="Escape"){ lq.value=""; sel=0; render(); }
-  });
-  lres.addEventListener("click",function(e){ var n=e.target.closest(".it"); if(n){ sel=+n.dataset.i; run(sel);} });
-  function run(i){
-    var it=items[i]; if(!it) return;
-    var n=lres.querySelectorAll(".it")[i], g=n&&n.querySelector(".go"); if(!g) return;
-    var o=g.textContent; g.textContent="✓ Done"; g.style.opacity=1; setTimeout(function(){render()},900);
-  }
-  $$("#try .chip").forEach(function(c){ c.addEventListener("click",function(){ lq.value=c.dataset.q; sel=0; render(); lq.focus({preventScroll:true}); }); });
-  render();
 
-  /* ---------- copy buttons ---------- */
+  player({
+    screen:$("#tour .screen"), cap:$("#tourCap"), auto:true, every:3300,
+    groups:{t:$("#tourTabs"),p:$("#tourPeeks")},
+    items:[
+      {k:"idle",g:"t",label:"Collapsed",img:"idle",cap:"<b>Collapsed.</b> A matte-black pill. Hover or click it to open."},
+      {k:"media",g:"t",label:"Media",img:"media",cap:"<b>Media.</b> Whatever is playing, with cover art, seek bar and controls."},
+      {k:"clip",g:"t",label:"Clipboard",img:"clipboard",cap:"<b>Clipboard.</b> Text, links, colours, files and images, with search. Right-click to pin."},
+      {k:"sys",g:"t",label:"System",img:"system",cap:"<b>System.</b> CPU, GPU, memory and battery gauges, plus live network speed."},
+      {k:"timer",g:"t",label:"Timer",img:"timer",cap:"<b>Timer.</b> Countdown, stopwatch and reminders in one place."},
+      {k:"tasks",g:"t",label:"Tasks",img:"tasks",cap:"<b>Tasks.</b> A checklist with due times. The island peeks when one is due."},
+      {k:"agenda",g:"t",label:"Agenda",img:"agenda",cap:"<b>Agenda.</b> Upcoming events and today&rsquo;s weather, with a month planner."},
+      {k:"shelf",g:"t",label:"Shelf",img:"shelf",cap:"<b>Shelf.</b> Drop files on the notch, drag them out into other apps later."},
+      {k:"incoming",g:"t",label:"Nearby",img:"nearby",cap:"<b>Nearby.</b> Send to phones and PCs on your Wi-Fi with LocalSend. Incoming files wait for your Accept."},
+      {k:"settings",g:"t",label:"Settings",img:"settings",cap:"<b>Settings.</b> Every option, in six categories."},
+      {k:"pp",g:"p",label:"Low battery",img:"peek-power",cap:"<b>Peek.</b> The pill widens for a moment, then gets out of the way."},
+      {k:"pv",g:"p",label:"Volume",img:"peek-volume",cap:"<b>Peek.</b> Volume and brightness changes show right in the pill."},
+      {k:"pn",g:"p",label:"Notification",img:"peek-notification",cap:"<b>Peek.</b> Notifications appear without pulling full-screen apps out of focus."}
+    ]
+  });
+
+  player({
+    screen:$("#lau .screen"), cap:$("#lauCap"), auto:false, ctrls:$("#lauTabs"),
+    items:[
+      {k:"calc",label:"Calculator",img:"launcher-calculator",cap:"<b>sqrt(16)+1</b> &rarr; 5. Press Enter to copy the result."},
+      {k:"files",label:"Files",img:"launcher-files",cap:"<b>Files</b> come from Windows Search. Open them or act on them."},
+      {k:"emoji",label:"Emoji",img:"launcher-emoji",cap:"<b>:party</b> shows an emoji grid. Enter pastes, Ctrl+C copies."},
+      {k:"send",label:"Send",img:"launcher-send",cap:"<b>Send</b> a file to a nearby device straight from the launcher."}
+    ]
+  });
+
+  /* copy buttons */
   $$(".copy").forEach(function(b){
     b.addEventListener("click",function(){
       var box=b.parentNode, txt=Array.prototype.slice.call(box.childNodes).filter(function(n){return n!==b}).map(function(n){return n.textContent}).join("").trim();
