@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Terms of Service · Notch Island</title>
+<meta name="description" content="Terms for using Notch Island, the open-source dynamic island for Windows.">
+<meta name="theme-color" content="#050609">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='6' y='24' width='52' height='16' rx='8' fill='%23000' stroke='%237aa8ff' stroke-width='3'/%3E%3C/svg%3E">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+
+:root{
+  --bg:#050609; --bg2:#0a0d16; --panel:#0d111c; --line:rgba(255,255,255,.09);
+  --fg:#f4f6fb; --mute:#98a1b6; --dim:#667089;
+  --accent:#7aa8ff; --accent-rgb:122,168,255;
+  --ok:#3ddc84; --warn:#ffb454; --bad:#ff5d6c;
+  --r:18px;
+  --sans:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;
+  background:radial-gradient(900px 520px at 50% -8%,rgba(var(--accent-rgb),.20),transparent 70%),
+             radial-gradient(700px 500px at 90% 40%,rgba(130,86,210,.10),transparent 70%)}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+img,svg{max-width:100%}
+.wrap{max-width:1120px;margin:0 auto;padding:0 max(20px,env(safe-area-inset-left))}
+h1,h2,h3{line-height:1.08;letter-spacing:-.025em;margin:0}
+h2{font-size:clamp(30px,4.6vw,48px);font-weight:700}
+h3{font-size:19px;font-weight:600;letter-spacing:-.01em}
+p{margin:0}
+.eyebrow{font:500 12px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin-bottom:14px}
+.lead{color:var(--mute);font-size:clamp(17px,2vw,20px);max-width:640px}
+section{padding:96px 0 0}
+code,kbd{font-family:var(--mono)}
+kbd{font-size:.85em;padding:2px 8px;border-radius:7px;background:rgba(255,255,255,.07);border:1px solid var(--line);border-bottom-width:2px;color:var(--fg);white-space:nowrap}
+code.i{font-size:.88em;padding:2px 7px;border-radius:6px;background:rgba(255,255,255,.07);color:#dfe6f7}
+
+/* nav */
+nav{position:sticky;top:0;z-index:50;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);background:rgba(5,6,9,.62);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:22px;height:62px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;color:var(--fg)!important;text-decoration:none!important}
+.mark{width:34px;height:14px;border-radius:8px;background:#000;border:1px solid var(--line);display:grid;place-items:center}
+.mark::after{content:"";width:12px;height:3px;border-radius:2px;background:var(--accent);box-shadow:0 0 8px var(--accent)}
+nav .links{display:flex;gap:4px;margin-left:auto}
+nav .links a{color:var(--mute);padding:8px 12px;border-radius:10px;font-size:14px;font-weight:500}
+nav .links a:hover{color:var(--fg);background:rgba(255,255,255,.06);text-decoration:none}
+.btn{display:inline-flex;align-items:center;gap:9px;padding:12px 20px;border-radius:999px;font-weight:600;font-size:15px;border:1px solid var(--line);color:var(--fg);background:rgba(255,255,255,.04);cursor:pointer;font-family:inherit;transition:transform .15s,background .15s,box-shadow .2s}
+.btn:hover{background:rgba(255,255,255,.09);text-decoration:none;transform:translateY(-1px)}
+.btn.primary{background:var(--accent);color:#06101f;border-color:transparent;box-shadow:0 0 0 0 rgba(var(--accent-rgb),.5),0 10px 30px -8px rgba(var(--accent-rgb),.55)}
+.btn.primary:hover{background:#9bbdff}
+nav .btn{padding:8px 16px;font-size:14px}
+@media(max-width:760px){nav .links{display:none}nav .btn{margin-left:auto}}
+
+
+.doc{max-width:760px;margin:0 auto;padding:64px 0 96px}
+.doc h1{font-size:clamp(34px,5.5vw,52px);letter-spacing:-.03em;line-height:1.08;margin:0 0 8px}
+.doc .meta{color:var(--dim);font:500 12px var(--mono);letter-spacing:.08em;text-transform:uppercase;margin-bottom:28px}
+.doc h2{font-size:22px;letter-spacing:-.01em;margin:40px 0 10px}
+.doc p,.doc li{color:var(--mute);font-size:16px}
+.doc p{margin:10px 0}
+.doc ul{padding-left:22px;margin:10px 0}
+.doc li{margin:6px 0}
+.doc b,.doc strong{color:var(--fg);font-weight:600}
+.doc code{font:500 13px var(--mono);background:rgba(255,255,255,.07);border:1px solid var(--line);padding:1px 6px;border-radius:6px;color:var(--fg)}
+.doc .box{border:1px solid rgba(var(--accent-rgb),.35);background:rgba(var(--accent-rgb),.07);border-radius:var(--r);padding:18px 20px;margin:22px 0}
+.doc .box p{margin:0;color:var(--fg)}
+.doc table{width:100%;border-collapse:collapse;margin:14px 0;font-size:15px}
+.doc th,.doc td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top;color:var(--mute)}
+.doc th{color:var(--fg);font-weight:600}
+.tw{overflow-x:auto}
+footer.sm{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--dim);font-size:14px;display:flex;gap:18px;flex-wrap:wrap}
+footer.sm a{color:var(--mute)}
+
+</style>
+</head>
+<body>
+<nav>
+  <div class="wrap">
+    <a class="brand" href="../"><span class="mark" aria-hidden="true"></span>Notch Island</a>
+    <div class="links"><a href="../#features">Features</a><a href="../#download">Download</a><a href="../privacy/">Privacy</a><a href="../terms/">Terms</a></div>
+    <a class="btn" href="https://github.com/Sala-Lander/DynamicWinNotch" target="_blank" rel="noopener">GitHub</a>
+  </div>
+</nav>
+<main class="wrap"><article class="doc">
+<h1>Terms of Service</h1>
+<div class="meta">Notch Island for Windows · Effective 10 December 2026</div>
+<div class="box"><p>Notch Island is free, open-source software. By downloading or using it you agree to these terms. If you do not agree, please do not use it.</p></div>
+
+<h2>1. The software</h2>
+<p>Notch Island (also DynamicWinNotch) is a desktop overlay for Windows 10 and 11. It is released under the <a href="https://github.com/Sala-Lander/DynamicWinNotch/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>; the source code is available on GitHub. Those license terms govern copying, modifying and redistributing the code. These Terms govern your use of the application and this website.</p>
+
+<h2>2. Your use</h2>
+<ul>
+<li>You may use the app for personal or commercial purposes, free of charge.</li>
+<li>You are responsible for the files, clipboard content, calendars and devices you use it with, and for having the right to use them.</li>
+<li>Do not use the app to break the law, to infringe other people's rights, or to send files to people who have not agreed to receive them.</li>
+<li>Do not misrepresent modified builds as the official release.</li>
+</ul>
+
+<h2>3. Google Calendar</h2>
+<p>The optional Google Calendar connection uses Google's OAuth 2.0 with the read-only calendar scope. It is subject to <a href="https://policies.google.com/terms" target="_blank" rel="noopener">Google's Terms of Service</a> and the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener">Google API Services User Data Policy</a>. How your data is handled is described in the <a href="../privacy/">Privacy Policy</a>. You can disconnect at any time at <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">myaccount.google.com/permissions</a>. If Google withdraws or limits access, the Agenda tab can still use .ics files and webcal addresses.</p>
+
+<h2>4. Third-party services</h2>
+<p>The app can contact Google (calendar), Open-Meteo (weather) and the European Central Bank (exchange rates), and can exchange files with other LocalSend devices on your network. Those services have their own terms, and I am not responsible for their availability or content.</p>
+
+<h2>5. No warranty</h2>
+<p>The software is provided “as is”, without warranty of any kind, express or implied, including merchantability, fitness for a particular purpose and non-infringement. Notch Island is a hobby project: it may contain bugs, lose data such as shelf items or tasks, or stop working after a Windows update. It is not intended for safety-critical use, and its reminders and alarms should not be your only way to catch something important.</p>
+
+<h2>6. Limitation of liability</h2>
+<p>To the extent permitted by law, the developer is not liable for any indirect, incidental or consequential damages, or for loss of data, profits or business, arising from the use of or inability to use the software or this website.</p>
+
+<h2>7. Changes and availability</h2>
+<p>I may change the software, these Terms, or stop maintaining the project at any time. The current Terms are always on this page with their effective date. Continued use after a change means you accept the updated Terms. The software you already have keeps working under the MIT License.</p>
+
+<h2>8. Trademarks</h2>
+<p>Notch Island is an independent project and is not affiliated with or endorsed by Apple, Microsoft or Google. Product names belong to their owners.</p>
+
+<h2>9. Contact</h2>
+<p>Questions or problems: <a href="https://github.com/Sala-Lander/DynamicWinNotch/issues" target="_blank" rel="noopener">github.com/Sala-Lander/DynamicWinNotch/issues</a> or email <a href="mailto:jouw@email.com">landercalcoen@gmail.com</a> See also the <a href="../privacy/">Privacy Policy</a>.</p>
+
+</article>
+<footer class="sm"><span>Notch Island is an independent, open-source project.</span><a href="../">Home</a><a href="../privacy/">Privacy Policy</a><a href="../terms/">Terms of Service</a><a href="https://github.com/Sala-Lander/DynamicWinNotch/issues" target="_blank" rel="noopener">Contact</a></footer>
+</main>
+</body>
+</html>

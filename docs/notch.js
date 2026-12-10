@@ -1532,7 +1532,15 @@ function frame(){
     else {
       const cy=silH/2; let s2='';
       if(CFG.albumArt) s2+=`<path d="${rrectPath(silX+D(11),cy-D(10),D(20),D(20),D(6))}" fill="url(#art1)" opacity="${compactA}"/>`;
-      if(CFG.equalizer) s2+=drawEqAbs(silX+silW-D(14)-D(14),cy,S.media.playing,S.now,ACCENT,compactA);
+      const tm=S.timer, tOn=tm.running||(tm.mode===0&&tm.left<tm.total&&tm.left>0)||(tm.mode===1&&tm.swAcc>0);
+      if(tOn){
+        const secs=timerSecs(), frac=tm.mode===0?clamp(secs/tm.total,0,1):(secs%60)/60;
+        const tcol=tm.running?ACCENT:WHITE;
+        s2+=text(silX+silW-D(12),cy+D(4.2),fmtClock(secs),11.5,SEMI,tcol,compactA*(tm.running?1:0.7),'end');
+        const rx=silX+silW-D(12)-measureText(fmtClock(secs),11.5,SEMI)-D(11);
+        s2+=`<circle cx="${rx}" cy="${cy}" r="${D(5.5)}" stroke="${rgba(WHITE,0.25*compactA)}" stroke-width="${D(2)}" fill="none"/>`+arc(rx,cy,D(5.5),frac,tcol,compactA,D(2));
+        if(CFG.equalizer && S.media.playing) s2+=drawEqAbs(silX+D(48),cy,S.media.playing,S.now,ACCENT,compactA);
+      } else if(CFG.equalizer) s2+=drawEqAbs(silX+silW-D(14)-D(14),cy,S.media.playing,S.now,ACCENT,compactA);
       svg+=s2;
     }
   }
@@ -1640,13 +1648,17 @@ function mount(root, opts){
   }
   svg.addEventListener('pointermove',e=>{ setPtr(e); pointerLogic(); });
   svg.addEventListener('pointerleave',e=>{ if(e.pointerType==='touch') return; S.ptr.in=false; pointerLogic(); });
-  svg.addEventListener('pointerdown',e=>{ audio(); setPtr(e); S.downHit=hitTest(S.ptr.lx,S.ptr.ly); });
-  svg.addEventListener('click',e=>{
+  // Activate on pointerup (not "click"): the SVG is redrawn every frame, so a slow click would lose its target.
+  let down=null;
+  svg.addEventListener('pointerdown',e=>{ if(e.button!==0) return; audio(); setPtr(e); down={x:e.clientX,y:e.clientY}; });
+  svg.addEventListener('pointerup',e=>{
+    if(e.button!==0||!down) return; const d=down; down=null;
+    if(Math.hypot(e.clientX-d.x,e.clientY-d.y)>10) return;
     setPtr(e); const P=S.ptr, h=hitTest(P.lx,P.ly);
     if(!S.expanded && !S.lauOpen){ if(pillZone(8)) expand(); return; }
     if(S.lauOpen){ onClick(h,P); return; }
     if(!pillZone(0) && !h){ if(P.touch && !S.pinned) collapse(); else if(S.edit) stopEdit(); return; }
-    P.lx=P.lx; onClick(h,{lx:P.lx,ly:P.ly});
+    onClick(h,{lx:P.lx,ly:P.ly});
   });
   svg.addEventListener('auxclick',e=>{ setPtr(e); if(e.button===1){ onAux(hitTest(S.ptr.lx,S.ptr.ly),1); e.preventDefault(); } });
   svg.addEventListener('mousedown',e=>{ if(e.button===1 && S.hover && S.hover.t==='crow') e.preventDefault(); });
