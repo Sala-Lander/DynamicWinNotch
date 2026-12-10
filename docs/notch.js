@@ -1509,6 +1509,7 @@ function applyTargets(){
   else { w=COLLAPSED.w; h=COLLAPSED.h; }
   S.sw.setTarget(w); S.sh.setTarget(h); S.peekS.setTarget(wantPeek?1:0);
 }
+function RRd(x,y,w,h,r,fill){ return `<path d="${rrectPath(x,y,w,h,r)}" fill="${fill}"/>`; }
 function frame(){
   _cid=0;
   const w=S.sw.pos, h=S.sh.pos, k=CFG.uiScale/100, mg=CFG.style?8:0, isl=CFG.style===1;
@@ -1532,15 +1533,30 @@ function frame(){
     else {
       const cy=silH/2; let s2='';
       if(CFG.albumArt) s2+=`<path d="${rrectPath(silX+D(11),cy-D(10),D(20),D(20),D(6))}" fill="url(#art1)" opacity="${compactA}"/>`;
+      // right cluster, right to left: equalizer | shelf count | timer. Art stays on the left.
       const tm=S.timer, tOn=tm.running||(tm.mode===0&&tm.left<tm.total&&tm.left>0)||(tm.mode===1&&tm.swAcc>0);
+      const left=silX+D(44), rightEdge=silX+silW-D(14);
+      let rx=rightEdge;
+      if(CFG.equalizer){ s2+=drawEqAbs(rightEdge,cy,S.media.playing,S.now,ACCENT,compactA); rx=rightEdge-D(36); }
+      const nShelf=S.shelf.length;
+      if(nShelf){
+        const n=String(nShelf), tw=measureText(n,11,SEMI), need=tw+D(26);
+        if(rx-need>=left){
+          s2+=text(rx,cy+D(4),n,11,SEMI,WHITE,0.9*compactA,'end');
+          const fx=rx-tw-D(5)-D(15);
+          s2+=RRd(fx,cy-D(6),D(15),D(11),D(2.5),rgba([232,173,77],compactA))+RRd(fx,cy-D(8),D(6),D(3),D(1.2),rgba([232,173,77],compactA));
+          rx=fx-D(10);
+        }
+      }
       if(tOn){
-        const secs=timerSecs(), frac=tm.mode===0?clamp(secs/tm.total,0,1):(secs%60)/60;
-        const tcol=tm.running?ACCENT:WHITE;
-        s2+=text(silX+silW-D(12),cy+D(4.2),fmtClock(secs),11.5,SEMI,tcol,compactA*(tm.running?1:0.7),'end');
-        const rx=silX+silW-D(12)-measureText(fmtClock(secs),11.5,SEMI)-D(11);
-        s2+=`<circle cx="${rx}" cy="${cy}" r="${D(5.5)}" stroke="${rgba(WHITE,0.25*compactA)}" stroke-width="${D(2)}" fill="none"/>`+arc(rx,cy,D(5.5),frac,tcol,compactA,D(2));
-        if(CFG.equalizer && S.media.playing) s2+=drawEqAbs(silX+D(48),cy,S.media.playing,S.now,ACCENT,compactA);
-      } else if(CFG.equalizer) s2+=drawEqAbs(silX+silW-D(14)-D(14),cy,S.media.playing,S.now,ACCENT,compactA);
+        const secs=timerSecs(), frac=tm.mode===0?clamp(secs/tm.total,0,1):(secs%60)/60, tcol=tm.running?ACCENT:WHITE;
+        const tStr=fmtClock(secs), tw=measureText(tStr,11.5,SEMI), need=tw+D(22);
+        if(rx-need>=left){
+          s2+=text(rx,cy+D(4.2),tStr,11.5,SEMI,tcol,compactA*(tm.running?1:0.7),'end');
+          const ringX=rx-tw-D(11);
+          s2+=`<circle cx="${ringX}" cy="${cy}" r="${D(5.5)}" stroke="${rgba(WHITE,0.25*compactA)}" stroke-width="${D(2)}" fill="none"/>`+arc(ringX,cy,D(5.5),frac,tcol,compactA,D(2));
+        }
+      }
       svg+=s2;
     }
   }
@@ -1690,7 +1706,7 @@ function mount(root, opts){
     if(d.active){
       const ok=S.dragOver&&!cancel; ghost.hidden=true; d.el.classList.remove('ni-ic-src');
       S.dragging=false; S.dragOver=false;
-      if(ok){ const it=DESK[d.i]; addTile(it); if(!S.expanded) expand(6); S.tab=6; audio(); uiClick(); }
+      if(ok){ const it=DESK[d.i]; addTile(it); audio(); uiClick(); if(S.expanded){ S.tab=6; } else { toast('Added to shelf',it.label,6); } }
       setPtr(e); pointerLogic();
     }
   };
