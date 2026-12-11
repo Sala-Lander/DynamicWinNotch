@@ -52,7 +52,7 @@ const rnd = mulberry32(1337);
 const EXPANDED = {w:452,h:172};
 const PEEK = {w:300,h:44};
 const COLLAPSED = {w:184,h:32};
-const TAB_COUNT = 8;
+const TAB_COUNT = 9;
 
 function buildGeo(){
   const tabW=38, gap=1;
@@ -169,10 +169,12 @@ function tabIcon(i,cx,cy,alpha){
   const circS = (dx,dy,r)=>`<circle cx="${cx+D(dx)}" cy="${cy+D(dy)}" r="${D(r)}" stroke="${ink}" stroke-width="${sw}" fill="none"/>`;
   const dot = (dx,dy,r)=>`<circle cx="${cx+D(dx)}" cy="${cy+D(dy)}" r="${D(r)}" fill="${ink}"/>`;
   switch(i){
-    case 0: return poly([[-3.5,-5],[4.5,0],[-3.5,5]], true); // Media: play triangle
-    case 1: // Clipboard: board + clip + two lines
+    case 0: // Home: roof + walls
+      return poly([[-6.5,-0.5],[0,-6.5],[6.5,-0.5]], true) + poly([[-4.5,-1.5],[-4.5,6.0],[4.5,6.0],[4.5,-1.5]]);
+    case 1: return poly([[-3.5,-5],[4.5,0],[-3.5,5]], true); // Media: play triangle
+    case 2: // Clipboard: board + clip + two lines
       return rrS(-4.5,-4,9,10,2) + rrS(-2.2,-6,4.4,3,1) + seg(-2.5,0.5,2.5,0.5) + seg(-2.5,3,2.5,3);
-    case 2: { // System: three sliders, each with its own knob x
+    case 3: { // System: three sliders, each with its own knob x
       let s='';
       [[-4.5,-3],[0,3],[4.5,-1.5]].forEach(([y,kx])=>{
         s += seg(-6,y,6,y);
@@ -180,13 +182,13 @@ function tabIcon(i,cx,cy,alpha){
       });
       return s;
     }
-    case 3: return circS(0,0,6) + seg(0,-3.5,0,0) + seg(0,0,2.5,1); // Timer: clock
-    case 4: return circS(0,0,6.5) + poly([[-3,0],[-0.8,2.2],[3.2,-2.4]]); // Tasks: check
-    case 5: // Agenda: calendar
+    case 4: return circS(0,0,6) + seg(0,-3.5,0,0) + seg(0,0,2.5,1); // Timer: clock
+    case 5: return circS(0,0,6.5) + poly([[-3,0],[-0.8,2.2],[3.2,-2.4]]); // Tasks: check
+    case 6: // Agenda: calendar
       return rrS(-6,-5,12,11,2) + seg(-6,-1.5,6,-1.5) + seg(-2.5,-7,-2.5,-3.5) + seg(2.5,-7,2.5,-3.5);
-    case 6: // Shelf: tray
+    case 7: // Shelf: tray
       return poly([[-6.5,-4],[-2,-4],[-0.5,-2.2],[6.5,-2.2],[6.5,4.5],[-6.5,4.5]], true);
-    case 7: { // Settings: gear
+    case 8: { // Settings: gear
       let s = circS(0,0,4) + dot(0,0,1.2);
       for(let k=0;k<8;k++){
         const t = k*Math.PI/4;
@@ -494,6 +496,44 @@ const VBX = 0, VBW = 1920, VBH = 1080;
 let TS = 1;                                   // text scale (Settings > Look)
 const MAXLINES = 9, HEADER_H = 44, LINE_H = 26, PAD_B = 10;
 
+// -------- Home tab geometry (layout::home_geo / home_media_art / home_media_transport) ----------
+const HOME_GAP = 8;
+function buildHomeGeo(content){
+  const media = {x:content.x, y:content.y, w:Math.round(content.w*0.38), h:content.h};
+  const midX = media.x+media.w+HOME_GAP;
+  const colW = Math.round((content.x+content.w-midX-HOME_GAP)/2);
+  const rightX = midX+colW+HOME_GAP;
+  const topH = Math.round((content.h-HOME_GAP)/2);
+  const bottomY = content.y+topH+HOME_GAP;
+  const bottomH = (content.y+content.h)-bottomY;
+  return {
+    media,
+    weather: {x:midX, y:content.y, w:colW, h:topH},
+    agenda: {x:rightX, y:content.y, w:(content.x+content.w)-rightX, h:topH},
+    timer: {x:midX, y:bottomY, w:colW, h:bottomH},
+    shelf: {x:rightX, y:bottomY, w:(content.x+content.w)-rightX, h:bottomH},
+  };
+}
+function homeMediaArt(media){
+  const s = Math.max(Math.min(Math.round(media.h*0.5), Math.round(media.w*0.42)), 20);
+  return {x:media.x+12, y:media.y+8, w:s, h:s};
+}
+function homeMediaTransport(media){
+  const art = homeMediaArt(media);
+  const top = art.y+art.h, avail = (media.y+media.h)-top;
+  const wide = avail>=35, gap = wide?12:5, btn = wide?20:16;
+  const group = 3+gap+btn;
+  const y = Math.round(top+Math.max((avail-group)/2,0));
+  const bar = {x:media.x+12, y, w:media.w-24, h:3};
+  const cy = y+3+gap+btn/2, mcx = media.x+media.w/2;
+  const play = {x:mcx-btn/2, y:cy-btn/2, w:btn, h:btn};
+  const side = btn*0.9;
+  const prev = {x:play.x-12-side, y:cy-side/2, w:side, h:side};
+  const next = {x:play.x+btn+12, y:cy-side/2, w:side, h:side};
+  return {bar,prev,play,next};
+}
+const HOME = buildHomeGeo(G.content);
+
 // ---- logical-space drawing helpers (x,y,w,h in app px, relative to the expanded frame) ----
 const lx = v => EXP_X + D(v), ly = v => D(v);
 const LR = r => ({x:lx(r.x), y:ly(r.y), w:D(r.w), h:D(r.h)});
@@ -774,7 +814,7 @@ function addClip(t, silent){
   const pins = S.clip.filter(x=>x.pinned), rest = S.clip.filter(x=>!x.pinned);
   S.clip = pins.concat(rest).slice(0, CFG.historySize);
   S.clipScroll = 0;
-  if(!silent && CFG.autoPeek){ peek('copy',{kind:'copy',tabIcon:1,line1:'Copied',line2:(e.kind==='color'?e.text:e.kind==='link'?e.host:e.text.slice(0,34)),gate:'autoPeek',bit:2}); }
+  if(!silent && CFG.autoPeek){ peek('copy',{kind:'copy',tabIcon:2,line1:'Copied',line2:(e.kind==='color'?e.text:e.kind==='link'?e.host:e.text.slice(0,34)),gate:'autoPeek',bit:2}); }
 }
 function clipFiltered(){
   const q = S.clipQ.trim().toLowerCase();
@@ -982,23 +1022,35 @@ function hitTest(x,y){
   if(!S.expanded || tOpen<0.6) return null;
   for(let i=0;i<TAB_COUNT;i++) if(inR(G.tabs[i],x,y)) return {t:'tab',i};
   if(inR(infl(G.pin,2),x,y)) return {t:'pin'};
-  if(inR(G.clear,x,y)){ const tp=S.tab; if(tp===1||tp===3||tp===4||tp===5||tp===6||tp===7) return {t:'clear'}; }
+  if(inR(G.clear,x,y)){ const tp=S.tab; if(tp===2||tp===4||tp===5||tp===6||tp===7||tp===8) return {t:'clear'}; }
   const c=G.content;
   switch(S.tab){
     case 0: {
+      const hmt=homeMediaTransport(HOME.media);
+      if(inR(infl(hmt.prev,2),x,y)) return {t:'homeprev'};
+      if(inR(infl(hmt.play,2),x,y)) return {t:'homeplay'};
+      if(inR(infl(hmt.next,2),x,y)) return {t:'homenext'};
+      if(inR(HOME.media,x,y)) return {t:'homecard',tab:1};
+      if(inR(HOME.weather,x,y)) return {t:'homeweather'};
+      if(inR(HOME.agenda,x,y)) return {t:'homecard',tab:6};
+      if(inR(HOME.timer,x,y)) return {t:'homecard',tab:4};
+      if(inR(HOME.shelf,x,y)) return {t:'homecard',tab:7};
+      return null;
+    }
+    case 1: {
       if(inR(infl(G.prev,2),x,y)) return {t:'prev'}; if(inR(infl(G.next,2),x,y)) return {t:'next'};
       if(inR(infl(G.play,2),x,y)) return {t:'play'};
       if(inR({x:G.bar.x,y:G.bar.y-6,w:G.bar.w,h:G.bar.h+12},x,y)) return {t:'seek'};
       return null;
     }
-    case 1: {
+    case 2: {
       if(!S.clip.length) return null;
       if(inR(G.search,x,y)) return {t:'csearch'};
       const f=clipFiltered(), ly0=c.y+28;
       if(y>=ly0 && y<c.y+c.h && x>=c.x-8 && x<c.x+c.w+8){ const p=Math.floor((y-ly0)/SROW_H+S.clipScroll); if(p>=0&&p<f.length) return {t:'crow',p,abs:f[p]}; }
       return null;
     }
-    case 3: {
+    case 4: {
       for(let i=0;i<5;i++) if(S.timer.mode===0 && inR(G.t_presets[i],x,y)) return {t:'preset',i};
       if(S.timer.mode===0 && inR(G.t_minus,x,y)) return {t:'tminus'};
       if(S.timer.mode===0 && inR(G.t_plus,x,y)) return {t:'tplus'};
@@ -1007,19 +1059,19 @@ function hitTest(x,y){
       if(inR(G.t_ring,x,y)) return {t:'tring'};
       return null;
     }
-    case 4: {
+    case 5: {
       if(inR(G.search,x,y)) return {t:'tsearch'};
       const ly0=c.y+28; if(y>=ly0 && y<c.y+c.h){ const p=Math.floor((y-ly0)/SROW_H+S.taskScroll); if(p>=0&&p<S.tasks.length){ return (x>c.x+c.w-26)?{t:'tx',p}:{t:'trow',p}; } }
       return null;
     }
-    case 5: {
+    case 6: {
       if(S.agendaView==='month'){
         const g=monthGeo(); for(let i=0;i<g.cells.length;i++){ if(g.cells[i] && inR(g.cellR(i),x,y)) return {t:'mday',i}; }
         if(inR(g.prev,x,y)) return {t:'mprev'}; if(inR(g.next,x,y)) return {t:'mnext'};
       }
       return null;
     }
-    case 6: {
+    case 7: {
       if(S.ask.active){
         const card=SHELF_LEFT, bw=86,bh=22,by=card.y+card.h-bh-6;
         if(inR({x:card.x+8,y:by,w:bw,h:bh},x,y)) return {t:'accept'};
@@ -1030,7 +1082,7 @@ function hitTest(x,y){
       for(let i=0;i<DEVICES.length;i++){ if(inR({x:SHELF_RAIL.x,y:SHELF_RAIL.y+16+i*34/ 1,w:SHELF_RAIL.w,h:30},x,y)) return {t:'dev',i}; }
       return null;
     }
-    case 7: {
+    case 8: {
       if(S.scat===null){ for(let i=0;i<6;i++) if(inR(cardRect(i),x,y)) return {t:'cat',i}; return null; }
       if(!inR(c,x,y)) return null;
       const ids=catRows(S.scat);
@@ -1087,16 +1139,21 @@ function onClick(h, e){
     case 'tab': S.tab=h.i; uiClick(); break;
     case 'pin': S.pinned=!S.pinned; uiClick(); break;
     case 'clear':
-      if(S.tab===1){ S.clip=S.clip.filter(x=>x.pinned); S.clipScroll=0; }
-      else if(S.tab===3){ S.timer.mode=1-S.timer.mode; S.timer.running=false; S.timer.swAcc=0; S.timer.left=S.timer.total; }
-      else if(S.tab===4){ S.tasks=S.tasks.filter(t=>!t.done); }
-      else if(S.tab===5){ if(S.agendaView==='month') S.agendaView='list'; else { S.agendaView='month'; const n=new Date(); S.agendaMonth=n.getMonth(); S.agendaYear=n.getFullYear(); S.agendaSel=n.getDate(); } }
-      else if(S.tab===6){ S.shelf=[]; }
-      else if(S.tab===7){ S.scat=null; S.sscroll=0; }
+      if(S.tab===2){ S.clip=S.clip.filter(x=>x.pinned); S.clipScroll=0; }
+      else if(S.tab===4){ S.timer.mode=1-S.timer.mode; S.timer.running=false; S.timer.swAcc=0; S.timer.left=S.timer.total; }
+      else if(S.tab===5){ S.tasks=S.tasks.filter(t=>!t.done); }
+      else if(S.tab===6){ if(S.agendaView==='month') S.agendaView='list'; else { S.agendaView='month'; const n=new Date(); S.agendaMonth=n.getMonth(); S.agendaYear=n.getFullYear(); S.agendaSel=n.getDate(); } }
+      else if(S.tab===7){ S.shelf=[]; }
+      else if(S.tab===8){ S.scat=null; S.sscroll=0; }
       uiClick(); break;
     case 'prev': if(S.media.pos>3) S.media.pos=0; else { S.media.i=(S.media.i+2)%3; S.media.pos=0; } if(CFG.autoPeek) trackPeek(); break;
     case 'next': S.media.i=(S.media.i+1)%3; S.media.pos=0; break;
     case 'play': S.media.playing=!S.media.playing; break;
+    case 'homeprev': if(S.media.pos>3) S.media.pos=0; else { S.media.i=(S.media.i+2)%3; S.media.pos=0; } if(CFG.autoPeek) trackPeek(); break;
+    case 'homenext': S.media.i=(S.media.i+1)%3; S.media.pos=0; break;
+    case 'homeplay': S.media.playing=!S.media.playing; break;
+    case 'homecard': S.tab=h.tab; uiClick(); break;
+    case 'homeweather': S.tab=6; uiClick(); break;
     case 'seek': { const f=clamp((e.lx-G.bar.x)/G.bar.w,0,1); S.media.pos=f*TRACKS[S.media.i].dur; break; }
     case 'csearch': startEdit('clipq',S.clipQ); break;
     case 'crow': { const en=S.clip[h.abs]; copyText(en.text); S.flash={k:'clip',i:h.abs,t:S.now}; break; }
@@ -1111,7 +1168,7 @@ function onClick(h, e){
     case 'mprev': S.agendaMonth--; if(S.agendaMonth<0){ S.agendaMonth=11; S.agendaYear--; } S.agendaSel=1; break;
     case 'mnext': S.agendaMonth++; if(S.agendaMonth>11){ S.agendaMonth=0; S.agendaYear++; } S.agendaSel=1; break;
     case 'mday': S.agendaSel=monthCells()[h.i].day; break;
-    case 'accept': S.ask.active=false; addTile({label:'invite.png',size:'340 KB',color:[122,168,255],icon:'file'}); peek('x',{kind:'info',tabIcon:6,line1:'Received',line2:'invite.png from '+S.ask.from}); S.expanded&&0; break;
+    case 'accept': S.ask.active=false; addTile({label:'invite.png',size:'340 KB',color:[122,168,255],icon:'file'}); peek('x',{kind:'info',tabIcon:7,line1:'Received',line2:'invite.png from '+S.ask.from}); S.expanded&&0; break;
     case 'decline': S.ask.active=false; break;
     case 'tile': S.shelf.splice(h.i,1); break;
     case 'dev': startSend(DEVICES[h.i]); break;
@@ -1119,7 +1176,7 @@ function onClick(h, e){
     case 'sgrid': case 'srow': if(!h.rowOnly||ROWDEFS[h.id].ctl==='toggle'){ cfgAction(h.t==='sgrid'?{id:h.id,k:0}:h); } break;
   }
 }
-function trackPeek(){ const t=TRACKS[S.media.i]; peek('track',{kind:'track',tabIcon:0,line1:t.title.slice(0,28),line2:t.artist.split(' · ')[0],gate:'autoPeek'}); }
+function trackPeek(){ const t=TRACKS[S.media.i]; peek('track',{kind:'track',tabIcon:1,line1:t.title.slice(0,28),line2:t.artist.split(' · ')[0],gate:'autoPeek'}); }
 function onAux(h,btn){
   if(!S.expanded||!h) return;
   if(h.t==='crow'){ if(btn===1){ S.clip.splice(h.abs,1); } else if(btn===2){ const en=S.clip[h.abs]; en.pinned=!en.pinned; S.clip=S.clip.filter(x=>x.pinned).concat(S.clip.filter(x=>!x.pinned)); } }
@@ -1127,7 +1184,7 @@ function onAux(h,btn){
 function onWheel(h,e,dy){
   if(!S.expanded) return false;
   const dir = dy>0?1:-1;
-  if(h && h.t==='tab' || (S.ptr.ly<36 && S.ptr.ly>8)){ S.tab=clamp(S.tab+dir,0,7); return true; }
+  if(h && h.t==='tab' || (S.ptr.ly<36 && S.ptr.ly>8)){ S.tab=clamp(S.tab+dir,0,8); return true; }
   switch(S.tab){
     case 1: { const n=clipFiltered().length; if(n>3){ S.clipScroll=clamp(S.clipScroll+dir*0.5,0,n-3); return true; } break; }
     case 3: if(h&&h.t==='tring'||h&&h.t==='ttoggle'||h&&h.t==='tminus'||h&&h.t==='tplus'){ timerAdjust(-dir); return true; } if(S.ptr.lx<130){ timerAdjust(-dir); return true; } break;
@@ -1159,6 +1216,92 @@ function searchBox(ph,val,focused,a,leftIcon){
   if(focused && caretOn()){
     const shown=tfit(val||'',12.5,REG,r.w-76); const cx=lx(tx)+measureText(shown,12.5,REG)+D(1.5);
     s+=`<rect x="${cx}" y="${ly(cy-7)}" width="${D(1.3)}" height="${D(14)}" rx="${D(0.6)}" fill="${rgba(WHITE,0.8*a)}"/>`;
+  }
+  return s;
+}
+function pageHome(a){
+  let s=''; const hv=S.hover&&S.hover.t, hvTab=S.hover&&S.hover.tab;
+  const card=(r,hov)=>RR(r,16,rgba(WHITE,(hov?0.11:0.06)*a));
+  const label=(r,txt)=>T(txt,r.x+12,r.y+16,10,SEMI,WHITE,0.45*a);
+
+  // ---- Media card: full-height on the left ----
+  const M=HOME.media, tr=TRACKS[S.media.i], art=homeMediaArt(M), hmt=homeMediaTransport(M);
+  s+=card(M, hv==='homecard'&&hvTab===1);
+  let m='';
+  if(CFG.albumArt){
+    m+=`<path d="${rrectPath(lx(art.x),ly(art.y),D(art.w),D(art.h),D(10))}" fill="url(#art1)" opacity="${a}"/>`;
+    m+=`<circle cx="${lx(art.x)+D(art.w)*0.32}" cy="${ly(art.y)+D(art.h)*0.36}" r="${D(art.w)*0.22}" fill="rgba(255,255,255,0.18)" opacity="${a}"/>`;
+    m+=`<circle cx="${lx(art.x)+D(art.w)*0.68}" cy="${ly(art.y)+D(art.h)*0.7}" r="${D(art.w)*0.30}" fill="rgba(0,0,0,0.18)" opacity="${a}"/>`;
+  } else { m+=RR(art,10,rgba(WHITE,0.08*a)); m+=T('♪',art.x+art.w/2,art.y+art.h/2+5,16,REG,WHITE,0.4*a,'middle'); }
+  const mtx=art.x+art.w+8, mtw=Math.max((M.x+M.w-12)-mtx,10);
+  m+=T(tfit(tr.title,11.5,SEMI,mtw),mtx,art.y+11,11.5,SEMI,WHITE,a);
+  m+=T(tfit(tr.artist,10,REG,mtw),mtx,art.y+23,10,REG,WHITE,0.55*a);
+  m+=RR(hmt.bar,1.5,rgba(WHITE,0.14*a));
+  const mf=clamp(S.media.pos/tr.dur,0,1);
+  if(mf>0.002) m+=RR({x:hmt.bar.x,y:hmt.bar.y,w:Math.max(hmt.bar.w*mf,hmt.bar.h),h:hmt.bar.h},1.5,rgba(ACCENT,a));
+  const pr=hmt.prev, pl=hmt.play, nx=hmt.next;
+  if(hv==='homeprev'&&pr) m+=CI(pr.x+pr.w/2,pr.y+pr.h/2,pr.w/2+2,rgba(WHITE,0.10*a));
+  if(hv==='homenext'&&nx) m+=CI(nx.x+nx.w/2,nx.y+nx.h/2,nx.w/2+2,rgba(WHITE,0.10*a));
+  const glh=(cc,flip)=>{ const sx=flip?-1:1, mx=lx(cc.x)+D(cc.w)*0.5;
+    return `<path d="M ${mx+sx*D(cc.w)*0.12} ${ly(cc.y)+D(cc.h)*0.2} L ${mx-sx*D(cc.w)*0.16} ${ly(cc.y)+D(cc.h)*0.5} L ${mx+sx*D(cc.w)*0.12} ${ly(cc.y)+D(cc.h)*0.8} Z M ${mx-sx*D(cc.w)*0.2} ${ly(cc.y)+D(cc.h)*0.2} L ${mx-sx*D(cc.w)*0.2} ${ly(cc.y)+D(cc.h)*0.8}" fill="none" stroke="${rgba(WHITE,0.95*a)}" stroke-width="${D(1.8)}" stroke-linejoin="round" stroke-linecap="round"/>`; };
+  m+=glh(pr,false)+glh(nx,true);
+  const hotplay=hv==='homeplay';
+  m+=`<circle cx="${lx(pl.x)+D(pl.w)/2}" cy="${ly(pl.y)+D(pl.h)/2}" r="${D(pl.w)/2*(hotplay?1.08:1)}" fill="${rgba(WHITE,a)}"/>`;
+  if(S.media.playing){
+    m+=`<rect x="${lx(pl.x)+D(pl.w)*0.37}" y="${ly(pl.y)+D(pl.h)*0.32}" width="${D(pl.w)*0.1}" height="${D(pl.h)*0.36}" rx="${D(1)}" fill="rgba(0,0,0,${a})"/>`;
+    m+=`<rect x="${lx(pl.x)+D(pl.w)*0.53}" y="${ly(pl.y)+D(pl.h)*0.32}" width="${D(pl.w)*0.1}" height="${D(pl.h)*0.36}" rx="${D(1)}" fill="rgba(0,0,0,${a})"/>`;
+  } else {
+    m+=`<path d="M ${lx(pl.x)+D(pl.w)*0.4} ${ly(pl.y)+D(pl.h)*0.3} L ${lx(pl.x)+D(pl.w)*0.7} ${ly(pl.y)+D(pl.h)*0.5} L ${lx(pl.x)+D(pl.w)*0.4} ${ly(pl.y)+D(pl.h)*0.7} Z" fill="rgba(0,0,0,${a})"/>`;
+  }
+  s+=clipped(M,m);
+
+  // ---- Weather card ----
+  const W=HOME.weather;
+  s+=card(W, hv==='homeweather');
+  s+=label(W,'Weather');
+  { const sx=W.x+W.w-18, sy=W.y+16;
+    s+=CI(sx,sy,7,rgba([255,204,90],0.9*a));
+    for(let k=0;k<8;k++){ const ang=k*Math.PI/4;
+      s+=`<line x1="${lx(sx)+D(9)*Math.cos(ang)}" y1="${ly(sy)+D(9)*Math.sin(ang)}" x2="${lx(sx)+D(12)*Math.cos(ang)}" y2="${ly(sy)+D(12)*Math.sin(ang)}" stroke="${rgba([255,204,90],0.75*a)}" stroke-width="${D(1.3)}" stroke-linecap="round"/>`; }
+    const tstr=temp(10);
+    s+=T(tstr,W.x+12,W.y+W.h-12,22,SEMI,WHITE,0.95*a);
+    const tw=measureText(tstr,22,SEMI);
+    s+=text(lx(W.x+12)+tw+D(8),ly(W.y+W.h-15),'Drizzle',10.5,SEMI,WHITE,0.7*a);
+  }
+
+  // ---- Agenda card: the next two events ----
+  const A=HOME.agenda;
+  s+=card(A, hv==='homecard'&&hvTab===6);
+  s+=label(A,'Agenda');
+  { const rows=agendaList().slice(0,2);
+    if(!rows.length) s+=T('Nothing coming up',A.x+12,A.y+34,11,REG,WHITE,0.45*a);
+    else rows.forEach((row,i)=>{
+      const base=A.y+32+i*15;
+      s+=T(row.time,A.x+12,base,10,REG,row.running?ACCENT:WHITE,(row.running?0.95:0.55)*a);
+      s+=T(tfit(row.title,11,REG,A.x+A.w-12-(A.x+60)),A.x+60,base,11,REG,WHITE,0.9*a);
+    });
+  }
+
+  // ---- Timer card ----
+  const Tm=HOME.timer;
+  s+=card(Tm, hv==='homecard'&&hvTab===4);
+  s+=label(Tm,'Timer');
+  { const t=S.timer, secs=timerSecs();
+    const finished = t.mode===0 && secs<=0;
+    const state = t.mode===0 ? (finished?'Time is up':t.running?'Running':'Paused') : (t.running?'Running':'Paused');
+    const color = finished ? [255,159,10] : ACCENT;
+    const base=Tm.y+Tm.h-12;
+    s+=T(fmtClock(secs),Tm.x+12,base,16,SEMI,color,a);
+    s+=text(lx(Tm.x+Tm.w-12),ly(base-2),state,10,REG,WHITE,0.5*a,'end');
+  }
+
+  // ---- Shelf card ----
+  const Sh=HOME.shelf;
+  s+=card(Sh, hv==='homecard'&&hvTab===7);
+  s+=label(Sh,'Shelf');
+  { const base=Sh.y+Sh.h-12;
+    if(!S.shelf.length) s+=T('Empty',Sh.x+12,base,13,REG,WHITE,0.45*a);
+    else s+=T(S.shelf.length===1?'1 item':S.shelf.length+' items',Sh.x+12,base,13,SEMI,WHITE,0.85*a);
   }
   return s;
 }
@@ -1209,7 +1352,7 @@ function pageClip(a){
   const c=G.content; let s='';
   if(!S.clip.length){
     const cx=c.x+c.w/2;
-    s+=tabIcon(1,lx(cx),ly(c.y+34),0.30*a).replace(/stroke-width="[^"]+"/g,`stroke-width="${D(2.2)}"`);
+    s+=tabIcon(2,lx(cx),ly(c.y+34),0.30*a).replace(/stroke-width="[^"]+"/g,`stroke-width="${D(2.2)}"`);
     s+=T('Nothing copied yet',cx,c.y+72,14,SEMI,WHITE,0.85*a,'middle');
     s+=T('Text, links, colours, files and images show up here',cx,c.y+90,11.5,REG,WHITE,0.45*a,'middle');
     return s;
@@ -1562,7 +1705,7 @@ function frame(){
   }
   if(expA>0.01 && S.lauVis){ svg+=drawLauncher(expA); svg+=''; }
   else if(expA>0.01){
-    const tabPos=clamp(S.tabS.pos,0,7), hv=S.hover;
+    const tabPos=clamp(S.tabS.pos,0,8), hv=S.hover;
     const step=D(G.tabs[1].x-G.tabs[0].x), hx=PX(G.tabs[0])+tabPos*step;
     svg+=`<path d="${rrectPath(hx,PY(G.tabs[0]),D(G.tabs[0].w),D(G.tabs[0].h),D(12))}" fill="${rgba(WHITE,0.13*expA)}"/>`;
     for(let i=0;i<TAB_COUNT;i++){
@@ -1577,20 +1720,20 @@ function frame(){
       svg+=CI(cx,cy-2.5,3.6,rgba(col,al*expA)); svg+=RR({x:cx-0.8,y:cy+0.5,w:1.6,h:7},0.8,rgba(col,al*expA)); }
     const vis=i=>1-Math.min(Math.abs(tabPos-i),1), hc=hv&&hv.t==='clear'?0.9:null;
     const cl=G.clear, clY=cl.y+16;
-    if(vis(1)>0.01&&S.clip.length) svg+=T('Clear',cl.x+2,clY,11.5,SEMI,WHITE,(hc||0.5)*vis(1)*expA);
-    if(vis(3)>0.01) svg+=T(S.timer.mode?'Stopwatch':'Timer',cl.x+2,clY,10.5,SEMI,ACCENT,(hc?0.9:0.55)*vis(3)*expA);
-    if(vis(4)>0.01&&S.tasks.some(t=>t.done)) svg+=T('Clear',cl.x+2,clY,11.5,SEMI,WHITE,(hc||0.5)*vis(4)*expA);
-    if(vis(6)>0.01&&S.shelf.length) svg+=T('Clear',cl.x+2,clY,11.5,SEMI,WHITE,(hc||0.5)*vis(6)*expA);
-    if(vis(5)>0.01){ svg+=RR(cl,12,rgba(WHITE,(hc?0.20:0.10)*vis(5)*expA)); svg+=T(S.agendaView==='month'?'‹ List':'Month',cl.x+cl.w/2,clY,11,SEMI,WHITE,0.85*vis(5)*expA,'middle'); }
-    if(vis(7)>0.01){
-      if(S.scat!==null){ svg+=RR(cl,12,rgba(WHITE,(hc?0.20:0.10)*vis(7)*expA)); if(S.saved>0.01) svg+=RR(cl,12,rgba(ACCENT,0.30*S.saved*vis(7)*expA)); svg+=T('‹ Back',cl.x+cl.w/2,clY,11.5,SEMI,WHITE,0.9*vis(7)*expA,'middle'); }
-      else if(S.saved>0.01) svg+=T('Saved',cl.x+2,clY,11.5,SEMI,ACCENT,S.saved*vis(7)*expA);
+    if(vis(2)>0.01&&S.clip.length) svg+=T('Clear',cl.x+2,clY,11.5,SEMI,WHITE,(hc||0.5)*vis(2)*expA);
+    if(vis(4)>0.01) svg+=T(S.timer.mode?'Stopwatch':'Timer',cl.x+2,clY,10.5,SEMI,ACCENT,(hc?0.9:0.55)*vis(4)*expA);
+    if(vis(5)>0.01&&S.tasks.some(t=>t.done)) svg+=T('Clear',cl.x+2,clY,11.5,SEMI,WHITE,(hc||0.5)*vis(5)*expA);
+    if(vis(7)>0.01&&S.shelf.length) svg+=T('Clear',cl.x+2,clY,11.5,SEMI,WHITE,(hc||0.5)*vis(7)*expA);
+    if(vis(6)>0.01){ svg+=RR(cl,12,rgba(WHITE,(hc?0.20:0.10)*vis(6)*expA)); svg+=T(S.agendaView==='month'?'‹ List':'Month',cl.x+cl.w/2,clY,11,SEMI,WHITE,0.85*vis(6)*expA,'middle'); }
+    if(vis(8)>0.01){
+      if(S.scat!==null){ svg+=RR(cl,12,rgba(WHITE,(hc?0.20:0.10)*vis(8)*expA)); if(S.saved>0.01) svg+=RR(cl,12,rgba(ACCENT,0.30*S.saved*vis(8)*expA)); svg+=T('‹ Back',cl.x+cl.w/2,clY,11.5,SEMI,WHITE,0.9*vis(8)*expA,'middle'); }
+      else if(S.saved>0.01) svg+=T('Saved',cl.x+2,clY,11.5,SEMI,ACCENT,S.saved*vis(8)*expA);
     }
-    for(let i=0;i<=7;i++){
+    for(let i=0;i<=8;i++){
       const dd=i-tabPos; if(Math.abs(dd)>=1) continue;
       const pa=expA*(1-Math.abs(dd)); let pg='';
-      if(i===0) pg=pageMedia(pa); else if(i===1) pg=pageClip(pa); else if(i===2) pg=pageSystem(pa,[S.gauge[0].pos,S.gauge[1].pos,S.gauge[2].pos]);
-      else if(i===3) pg=pageTimer(pa); else if(i===4) pg=pageTasks(pa); else if(i===5) pg=pageAgenda(pa); else if(i===6) pg=pageShelfLive(pa); else pg=pageSettingsLive(pa);
+      if(i===0) pg=pageHome(pa); else if(i===1) pg=pageMedia(pa); else if(i===2) pg=pageClip(pa); else if(i===3) pg=pageSystem(pa,[S.gauge[0].pos,S.gauge[1].pos,S.gauge[2].pos]);
+      else if(i===4) pg=pageTimer(pa); else if(i===5) pg=pageTasks(pa); else if(i===6) pg=pageAgenda(pa); else if(i===7) pg=pageShelfLive(pa); else pg=pageSettingsLive(pa);
       svg+=`<g transform="translate(${D(dd*40)} 0)">${pg}</g>`;
     }
   }
@@ -1610,7 +1753,7 @@ function step(dt){
     S.gauge[0].setTarget(clamp01(0.20+Math.random()*0.5)); S.gauge[1].setTarget(clamp01(0.25+Math.random()*0.5)); S.gauge[2].setTarget(clamp01(0.45+Math.random()*0.3)); }
   if(S.media.playing){ S.media.pos+=dt; if(S.media.pos>=TRACKS[S.media.i].dur){ S.media.i=(S.media.i+1)%3; S.media.pos=0; if(CFG.autoPeek) trackPeek(); } }
   const t=S.timer;
-  if(t.mode===0 && t.running && S.now>=t.endAt){ t.running=false; t.left=0; peek('timer',{kind:'timer',tabIcon:3,line1:'Time is up',line2:'Timer finished',dur:3.5}, true); alarm(); }
+  if(t.mode===0 && t.running && S.now>=t.endAt){ t.running=false; t.left=0; peek('timer',{kind:'timer',tabIcon:4,line1:'Time is up',line2:'Timer finished',dur:3.5}, true); alarm(); }
   if(S.peek && S.now>S.peek.until) S.peek=null;
   if(S.expanded&&!S.pinned&&S.holdUntil&&S.now>S.holdUntil&&S.zone){ S.holdUntil=0; if(!S.zone(10)&&!S.ask.active&&!S.dragging&&!(S.edit&&S.edit.k!=='lau')) collapse(); }
   if(S.saved>0) S.saved=Math.max(0,S.saved-dt/1.1);
@@ -1699,14 +1842,14 @@ function mount(root, opts){
     if(!drag.active) return;
     const rr=root.getBoundingClientRect(); ghost.style.transform=`translate(${e.clientX-rr.left}px,${e.clientY-rr.top}px) translate(-50%,-40%)`;
     setPtr(e); const inZ=pillZone(S.expanded?6:22); S.dragOver=inZ;
-    if(inZ && CFG.shelfPeek){ if(!S.expanded) expand(6); else if(S.tab!==6) S.tab=6; }
+    if(inZ && CFG.shelfPeek){ if(!S.expanded) expand(7); else if(S.tab!==7) S.tab=7; }
   });
   const endDrag=(e,cancel)=>{
     if(!drag) return; const d=drag; drag=null;
     if(d.active){
       const ok=S.dragOver&&!cancel; ghost.hidden=true; d.el.classList.remove('ni-ic-src');
       S.dragging=false; S.dragOver=false;
-      if(ok){ const it=DESK[d.i]; addTile(it); audio(); uiClick(); if(S.expanded){ S.tab=6; } else { toast('Added to shelf',it.label,6); } }
+      if(ok){ const it=DESK[d.i]; addTile(it); audio(); uiClick(); if(S.expanded){ S.tab=7; } else { toast('Added to shelf',it.label,7); } }
       setPtr(e); pointerLogic();
     }
   };
@@ -1743,7 +1886,7 @@ function mount(root, opts){
     peekInfo:(k,info)=>peek(k,info,true),
     openLauncher:(q)=>{ if(S.lauOpen&&!q) closeLauncher(); else openLauncher(q); },
     expand:(t)=>{ if(S.lauOpen) closeLauncher(); expand(t); S.holdUntil=S.now+6; }, collapse:()=>{ S.pinned=false; collapse(); },
-    incoming:()=>{ S.ask.active=true; S.ask.files=2; S.ask.mb=4.1; if(S.lauOpen) closeLauncher(); expand(6); S.tab=6; S.holdUntil=S.now+8; },
+    incoming:()=>{ S.ask.active=true; S.ask.files=2; S.ask.mb=4.1; if(S.lauOpen) closeLauncher(); expand(7); S.tab=7; S.holdUntil=S.now+8; },
     reset:()=>{ S.pinned=false; S.expanded=false; S.scat=null; closeLauncher(); },
     tab:(i)=>{ S.tab=i; },
     demoLauncher:(q)=>{
