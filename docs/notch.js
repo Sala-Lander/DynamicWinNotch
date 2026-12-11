@@ -55,7 +55,7 @@ const COLLAPSED = {w:184,h:32};
 const TAB_COUNT = 9;
 
 function buildGeo(){
-  const tabW=38, gap=1;
+  const tabW=34, gap=1;
   const strip = TAB_COUNT*tabW + (TAB_COUNT-1)*gap;
   const x0 = (EXPANDED.w - strip)*0.5;
   const ty = 10;
@@ -1503,7 +1503,7 @@ function pageMonth(a){
   s+=T(['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][dt.getDay()]+' '+S.agendaSel+' '+mn[S.agendaMonth].slice(0,3),p.x+10,p.y+16,9.5,SEMI,ACCENT,0.9*a);
   const ev=cell?(EVENTS[cell.off]||[]):[];
   if(!ev.length) s+=T('No events',p.x+10,p.y+36,9.5,REG,WHITE,0.35*a);
-  ev.slice(0,4).forEach((e,i)=>{ s+=T(fmtTod(e[0]),p.x+10,p.y+36+i*20,9.5,SEMI,WHITE,0.6*a); s+=T(tfit(e[1],10.5,REG,p.w-24),p.x+10,p.y+48+i*20,10.5,REG,WHITE,0.9*a); });
+  ev.slice(0,4).forEach((e,i)=>{ s+=T(fmtTod(e[0]),p.x+10,p.y+36+i*26,9.5,SEMI,WHITE,0.6*a); s+=T(tfit(e[1],10.5,REG,p.w-24),p.x+10,p.y+48+i*26,10.5,REG,WHITE,0.9*a); });
   return s;
 }
 function pageShelfLive(a){
