@@ -24,7 +24,7 @@ use std::time::Duration;
 /// Thumbnail bounds in pixels (the list shows them at roughly half that size).
 pub const THUMB_MAX: (u32, u32) = (96, 60);
 /// Images bigger than this (uncompressed RGBA) are ignored instead of copied around.
-pub const MAX_RAW_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_RAW_BYTES: usize = 16 * 1024 * 1024;
 /// At most this many paths are kept from one file copy.
 const MAX_FILES: u32 = 64;
 
