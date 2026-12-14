@@ -265,6 +265,9 @@ impl Fonts {
                 }
                 None => Glyph { w: 0, h: 0, left: 0, top: 0, adv, cov: Vec::new() },
             };
+            if self.cache.len() >= 1024 {
+                self.cache.clear();
+            }
             self.cache.insert(key, g);
         }
         self.cache.get(&key)
